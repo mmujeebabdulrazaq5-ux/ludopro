@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-server
+.env
+.env.local
+ludo_data.json
+ludo_data.json.tmp
+.vercel
+*.log

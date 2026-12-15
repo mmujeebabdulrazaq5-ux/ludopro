@@ -1,0 +1,98 @@
+# Ludo Master Pro
+
+Ludo with bots and pass & play (works with no setup), plus **online play**: accounts with your own name and
+profile picture, friend requests, online/offline friends, private rooms, and 1v1 coin-bet challenges
+(500, 1,000, 1,500 ... 5,000).
+
+```
+Browser (Vercel, static site)  <---->  Supabase  (Auth + Postgres + Storage + Realtime)
+```
+
+There is **no game server to host**. Everything online runs inside Supabase:
+
+* **Accounts** = Supabase Auth (email + password). Your name and picture come from your account.
+* **Pictures** = Supabase Storage (bucket `avatars`, 128 px JPEG).
+* **Dice, rules, bets and payouts** = Postgres functions in `supabase/schema.sql`. The browser can only *ask* to
+  roll or move; the database rolls the dice, checks the move, holds the bets and pays the winner, so nobody can cheat.
+* **Instant updates** = Supabase Realtime (with a 10-second refresh as a safety net).
+
+---
+
+## Setup (about 15 minutes, no credit card)
+
+### 1. Create the Supabase project
+1. Go to https://supabase.com, sign up (GitHub login is fine) and click **New project**.
+2. Choose a name, a **database password** (save it) and a region close to your players. Wait ~2 minutes.
+
+### 2. Create the tables and game rules
+1. In the project open **SQL Editor** > **New query**.
+2. Open `supabase/schema.sql` from this repo, copy **everything**, paste it, press **Run**.
+   You should see "Success". It is safe to run again later.
+
+### 3. Turn off email confirmation (important)
+**Authentication > Sign In / Providers > Email > turn OFF "Confirm email" > Save.**
+Supabase's built-in mailer only sends to your own team and only 2 mails per hour, so with confirmation on, normal
+players could not sign up. (Turning it off means an account can be created with an email the person does not own.
+That is fine for a casual game. If you want verified emails, set up your own SMTP in Authentication > SMTP first.)
+
+### 4. Copy your two keys
+**Project Settings > API** (or "API Keys"): copy the **Project URL** and the **anon / publishable** key.
+Never use the `service_role` / secret key in the website.
+
+### 5. Put the code on GitHub
+```bash
+git init
+git add .
+git commit -m "Ludo Master Pro"
+git branch -M main
+git remote add origin https://github.com/<your-username>/ludo-master-pro.git
+git push -u origin main
+```
+
+### 6. Deploy on Vercel
+1. https://vercel.com > **Add New > Project** > import the repo (Vercel detects **Vite**).
+2. Under **Environment Variables** add:
+
+   | Name | Value |
+   |------|-------|
+   | `VITE_SUPABASE_URL` | your Project URL |
+   | `VITE_SUPABASE_ANON_KEY` | your anon / publishable key |
+
+3. **Deploy.** Open the link, tap **Play Online**, create an account with a name and a photo.
+
+(Changing these variables later needs a redeploy; they are baked in at build time.)
+
+## Run on your own computer
+```bash
+npm install
+cp .env.example .env     # then paste your URL and key into .env
+npm run dev              # http://localhost:5173
+npm run typecheck
+```
+Without the two variables the game still runs offline; only the Online screen says it is not set up.
+
+---
+
+## How online play works
+* **Friends:** send a request by username (or the + next to an online player). When it is accepted you see each other
+  as Online / In a match / Offline. You count as online while the app is open (it checks in every ~10 s).
+* **Bet challenge:** pick 500 to 5,000 coins and challenge an online player. If they accept within 30 s, both stakes are
+  taken by the database and the winner receives the pot. Leaving, being offline for 60 s on your turn, or missing 3 turns
+  in a row is a forfeit. A match nobody touches for 10 minutes is cancelled and the bets are refunded.
+* **Rooms:** private 6-letter code, 2 to 4 players, no bet. Friends can be invited.
+* **Wallet:** everyone starts with 5,000 online coins; below 500 you can claim 1,000 free once a day.
+* **Leaderboard:** real players ranked by online wins.
+
+## Free plan: what to know
+* A free Supabase project is **paused after 7 days without activity**. Open the dashboard and press Resume; data is kept.
+* Limits (free plan): 500 MB database, 1 GB file storage, 200 simultaneous Realtime connections. That is plenty for a
+  friends-and-family game. Check supabase.com/pricing for the current numbers.
+* Coins are game currency only. Two accounts owned by one person can pass coins by losing on purpose; do not give coins
+  real-money value without extra fraud checks.
+* Password reset by email is not included.
+
+## Files
+* `src/App.tsx` the game screens, `src/ludo_online.tsx` online screens + Supabase connection
+* `src/online_playback.ts` animates the server's results (dice tumble, token walking)
+* `src/shared/ludo_engine.ts` the offline engine (the database engine in `schema.sql` follows the same rules)
+* `supabase/schema.sql` tables, security rules, the game engine and all online actions
