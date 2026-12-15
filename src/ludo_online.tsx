@@ -1,0 +1,934 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { UserPlus, Check, X, Copy, LogOut, Crown, Users, Globe, Flag, Camera } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { BET_OPTIONS, COLOR_THEMES } from './shared/ludo_engine';
+import type { Color } from './shared/ludo_engine';
+import type { MatchPlayer, PresenceStatus, RoomInfo, ServerMatch, SocialSnapshot } from './online_types';
+import { TURN_SECONDS } from './online_playback';
+
+/* ============================================================================
+   SUPABASE CONNECTION
+   Needs two values in the build environment (Vercel > Settings > Environment Variables, or a .env file):
+     VITE_SUPABASE_URL        https://xxxx.supabase.co
+     VITE_SUPABASE_ANON_KEY   the anon / publishable key
+   Without them the game still works offline (bots + pass & play); only Online is disabled.
+============================================================================ */
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+
+export const supabase: SupabaseClient | null =
+  SUPABASE_URL && SUPABASE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, storageKey: 'ludo-master-pro-auth' }
+      })
+    : null;
+export const onlineConfigured = supabase !== null;
+
+const NOT_CONFIGURED = 'Online play is not set up yet: the Supabase keys are missing from this build.';
+
+/* ---------- profile pictures ---------- */
+const avatarUrl = (id: string, av: number) => `${SUPABASE_URL}/storage/v1/object/public/avatars/${id}/avatar.jpg?v=${av}`;
+
+/** Square 128px JPEG from any photo (about 5-12 KB), ready to upload. */
+export async function fileToAvatar(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) throw new Error('Please choose an image file.');
+  if (file.size > 10 * 1024 * 1024) throw new Error('That image is too big (max 10 MB).');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error('Could not read that image.'));
+      i.src = url;
+    });
+    const SIZE = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = SIZE; canvas.height = SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Your browser cannot process images.');
+    const side = Math.min(img.width, img.height);
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, SIZE, SIZE);
+    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, SIZE, SIZE);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const bin = atob(dataUrl.split(',')[1] ?? '');
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Top players, works for guests too. null = backend unreachable / not configured. */
+export async function fetchLeaderboard(): Promise<{ id: string; username: string; wins: number; losses: number; av: number }[] | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc('leaderboard');
+  return error ? null : (data as { id: string; username: string; wins: number; losses: number; av: number }[]);
+}
+
+/* ============================================================================
+   TYPES THE UI USES
+============================================================================ */
+export type ConnStatus = 'connecting' | 'open' | 'authed' | 'failed';
+export interface OnlineMatchInfo {
+  id: string;
+  kind: 'challenge' | 'room';
+  bet: number;
+  myColor: Color;
+  players: MatchPlayer[];
+  status: 'active' | 'finished' | 'aborted';
+  result: null | { winner: string; winnerId: string | null; payout: number; aborted: boolean };
+}
+export interface ChallengeIn { id: string; from: string; bet: number; expiresAt: number }
+export interface ChallengeOut { id: string; to: string; bet: number; expiresAt: number }
+export interface ToastItem { id: number; text: string; tone: 'info' | 'good' | 'bad' }
+export interface RoomInvite { from: string; code: string }
+export interface OnlineHandlers {
+  /** every new state of the running match, in order (isFirst = a match that was just joined or resumed) */
+  onSnapshot: (m: ServerMatch, isFirst: boolean) => void;
+}
+
+export interface OnlineClient {
+  configured: boolean;
+  conn: ConnStatus;
+  error: string;
+  social: SocialSnapshot | null;
+  room: RoomInfo | null;
+  challengesIn: ChallengeIn[];
+  challengeOut: ChallengeOut | null;
+  roomInvites: RoomInvite[];
+  match: OnlineMatchInfo | null;
+  turnSecondsLeft: number;
+  toasts: ToastItem[];
+  connect: () => void;
+  register: (email: string, username: string, password: string, avatar?: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  setAvatar: (dataUrl: string) => Promise<void>;
+  refill: () => void;
+  friendRequest: (username: string) => void;
+  friendRespond: (id: string, accept: boolean) => void;
+  friendCancel: (id: string) => void;
+  friendRemove: (id: string) => void;
+  createRoom: () => void;
+  joinRoom: (code: string) => void;
+  leaveRoom: () => void;
+  startRoom: () => void;
+  inviteToRoom: (id: string) => void;
+  challenge: (id: string, bet: number) => void;
+  respondChallenge: (id: string, accept: boolean) => void;
+  cancelChallenge: (id: string) => void;
+  roll: () => void;
+  move: (idx: number) => void;
+  forfeit: () => void;
+  clearMatch: () => void;
+  dismissInvite: (code: string) => void;
+  notify: (text: string, tone?: 'info' | 'good' | 'bad') => void;
+}
+
+function friendlyError(raw: string): string {
+  if (/failed to fetch|networkerror|load failed|network request/i.test(raw)) {
+    return "Can't reach the game server. Check your internet. (A free Supabase project that was unused for a week is paused: resume it in the Supabase dashboard.)";
+  }
+  if (/invalid login credentials/i.test(raw)) return 'Wrong email or password.';
+  if (/user already registered|already been registered/i.test(raw)) return 'That email already has an account. Sign in instead.';
+  if (/database error saving new user/i.test(raw)) return 'That username is not available. Try another one.';
+  if (/password should be at least/i.test(raw)) return 'Password must be at least 6 characters.';
+  if (/rate limit|too many/i.test(raw)) return 'Too many attempts. Wait a minute and try again.';
+  return raw;
+}
+
+/* ============================================================================
+   HOOK
+   - Supabase Auth for accounts, one get_social() call every 10 s (it also marks you online)
+   - Realtime "nudges" make friend requests / challenges / moves show up instantly
+   - during a match: game_tick() every 2 s returns the newest state and enforces the turn timer
+============================================================================ */
+export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
+  const [conn, setConn] = useState<ConnStatus>(supabase ? 'connecting' : 'failed');
+  const [error, setError] = useState(supabase ? '' : NOT_CONFIGURED);
+  const [uid, setUid] = useState<string | null>(null);
+  const [social, setSocial] = useState<SocialSnapshot | null>(null);
+  const [socialAt, setSocialAt] = useState(0);
+  const [match, setMatch] = useState<OnlineMatchInfo | null>(null);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState(TURN_SECONDS);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const uidRef = useRef<string | null>(null);
+  const matchIdRef = useRef<string | null>(null);
+  const snapRef = useRef<ServerMatch | null>(null);
+  const lastSeqRef = useRef(-1);
+  const skewRef = useRef(0);
+  const busyRef = useRef(false);
+  const toastSeq = useRef(0);
+  const pendingAvatar = useRef<string | null>(null);
+  const nudgeTimer = useRef<number | undefined>(undefined);
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+
+  const notify = useCallback((text: string, tone: 'info' | 'good' | 'bad' = 'info') => {
+    const id = ++toastSeq.current;
+    setToasts(t => [...t.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 4500);
+  }, []);
+
+  const applyMatch = useCallback((m: ServerMatch) => {
+    const me = uidRef.current;
+    const mine = m.players.find(p => p.id === me);
+    if (!mine) return;
+    const isNew = matchIdRef.current !== m.id;
+    if (isNew) { matchIdRef.current = m.id; lastSeqRef.current = -1; }
+    skewRef.current = Date.parse(m.server_now) - Date.now();
+    snapRef.current = m;
+    const winner = m.players.find(p => p.id === m.winner_id);
+    const info: OnlineMatchInfo = {
+      id: m.id, kind: m.kind, bet: m.bet, myColor: mine.color, players: m.players, status: m.status,
+      result: m.status === 'active' ? null : {
+        winner: winner?.username ?? '', winnerId: m.winner_id,
+        payout: m.winner_id === me && m.bet > 0 ? m.bet * m.players.length : 0, aborted: m.status === 'aborted'
+      }
+    };
+    setMatch(prev => (prev && prev.id === info.id && prev.status === info.status && prev.players.length === info.players.length ? prev : info));
+    if (m.seq > lastSeqRef.current) {
+      lastSeqRef.current = m.seq;
+      handlersRef.current.onSnapshot(m, isNew);
+    }
+  }, []);
+
+  const callMatch = useCallback(async (fn: 'get_match' | 'game_tick', matchId: string) => {
+    if (!supabase) return;
+    const { data, error: err } = await supabase.rpc(fn, { p_match: matchId });
+    if (!err && data) applyMatch(data as ServerMatch);
+  }, [applyMatch]);
+
+  const refresh = useCallback(async () => {
+    if (!supabase || !uidRef.current) return;
+    const { data, error: err } = await supabase.rpc('get_social');
+    if (err) {
+      if (/sign in|jwt/i.test(err.message)) void supabase.auth.signOut();
+      return;
+    }
+    const snap = data as SocialSnapshot;
+    skewRef.current = Date.parse(snap.serverNow) - Date.now();
+    setSocial(snap);
+    setSocialAt(Date.now());
+    setConn('authed');
+    if (snap.matchId && snap.matchId !== matchIdRef.current) void callMatch('get_match', snap.matchId);
+  }, [callMatch]);
+
+  const uploadAvatar = useCallback(async (dataUrl: string) => {
+    if (!supabase || !uidRef.current) return;
+    const { error: upErr } = await supabase.storage.from('avatars').upload(`${uidRef.current}/avatar.jpg`, dataUrlToBytes(dataUrl), {
+      upsert: true, contentType: 'image/jpeg', cacheControl: '31536000'
+    });
+    if (upErr) { notify(`Picture upload failed: ${upErr.message}`, 'bad'); return; }
+    const { error: rpcErr } = await supabase.rpc('set_avatar');
+    if (rpcErr) { notify(rpcErr.message, 'bad'); return; }
+    notify('Profile picture updated', 'good');
+    await refresh();
+  }, [notify, refresh]);
+
+  const startSession = useCallback((id: string) => {
+    if (uidRef.current === id) return;
+    uidRef.current = id;
+    setUid(id);
+    setConn('authed');
+    setError('');
+    void refresh().then(() => {
+      if (pendingAvatar.current) { const p = pendingAvatar.current; pendingAvatar.current = null; void uploadAvatar(p); }
+    });
+  }, [refresh, uploadAvatar]);
+
+  const stopSession = useCallback(() => {
+    uidRef.current = null; matchIdRef.current = null; snapRef.current = null; lastSeqRef.current = -1;
+    setUid(null); setSocial(null); setMatch(null); setDismissed([]);
+    setConn(supabase ? 'open' : 'failed');
+  }, []);
+
+  /** Nobody signed in yet: check the backend is reachable and set up, so problems show up before the user types a password. */
+  const probe = useCallback(async () => {
+    if (!supabase) return;
+    const { error: err } = await supabase.rpc('leaderboard');
+    if (!err) { setConn('open'); setError(''); return; }
+    setConn('failed');
+    setError(/could not find the function|schema cache|does not exist|PGRST202/i.test(err.message)
+      ? 'The database is not set up yet. In Supabase > SQL Editor, run supabase/schema.sql.'
+      : friendlyError(err.message));
+  }, []);
+
+  /* ----- sign-in state (saved by supabase-js, survives reloads) ----- */
+  useEffect(() => {
+    if (!supabase) return;
+    let alive = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!alive) return;
+      if (data.session) startSession(data.session.user.id); else void probe();
+    }).catch(() => { if (alive) { setConn('failed'); setError(friendlyError('Failed to fetch')); } });
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      // never call supabase from inside this callback directly: hand off to the next tick
+      window.setTimeout(() => {
+        if (!alive) return;
+        if (event === 'SIGNED_OUT') stopSession();
+        else if (session) startSession(session.user.id);
+      }, 0);
+    });
+    return () => { alive = false; sub.subscription.unsubscribe(); };
+  }, [startSession, stopSession, probe]);
+
+  /* ----- heartbeat + instant nudges ----- */
+  useEffect(() => {
+    if (!supabase || !uid) return;
+    const sb = supabase;
+    const beat = window.setInterval(() => { void refresh(); }, 10000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const nudge = () => {
+      window.clearTimeout(nudgeTimer.current);
+      nudgeTimer.current = window.setTimeout(() => {
+        void refresh();
+        if (matchIdRef.current) void callMatch('get_match', matchIdRef.current);
+      }, 250);
+    };
+    const channel = sb.channel(`ludo-${uid}`);
+    ['matches', 'challenges', 'friend_requests', 'friends', 'room_players', 'rooms', 'room_invites'].forEach(table => {
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, nudge);
+    });
+    channel.subscribe();
+    return () => {
+      window.clearInterval(beat);
+      window.clearTimeout(nudgeTimer.current);
+      document.removeEventListener('visibilitychange', onVisible);
+      void sb.removeChannel(channel);
+    };
+  }, [uid, refresh, callMatch]);
+
+  /* ----- while a match is running: poll + enforce the turn timer ----- */
+  const matchActive = match?.status === 'active';
+  useEffect(() => {
+    if (!matchActive) return;
+    const id = matchIdRef.current;
+    if (!id) return;
+    const poll = window.setInterval(() => { void callMatch('game_tick', id); }, 2000);
+    const clock = window.setInterval(() => {
+      const m = snapRef.current;
+      if (!m || m.state.phase === 'OVER') { setTurnSecondsLeft(TURN_SECONDS); return; }
+      const elapsed = (Date.now() + skewRef.current - Date.parse(m.turn_started_at)) / 1000;
+      setTurnSecondsLeft(Math.max(0, Math.min(TURN_SECONDS, TURN_SECONDS - Math.floor(elapsed))));
+    }, 500);
+    return () => { window.clearInterval(poll); window.clearInterval(clock); };
+  }, [matchActive, match?.id, callMatch]);
+
+  // wallet and friends change when a match ends
+  const matchStatus = match?.status;
+  useEffect(() => { if (matchStatus && matchStatus !== 'active') void refresh(); }, [matchStatus, refresh]);
+
+  /* ----- actions ----- */
+  const run = useCallback(async (fn: string, args: Record<string, unknown> = {}, quiet = false): Promise<unknown> => {
+    if (!supabase) return undefined;
+    const { data, error: err } = await supabase.rpc(fn, args);
+    if (err) { notify(friendlyError(err.message), 'bad'); void refresh(); return undefined; }
+    if (typeof data === 'string' && !quiet && /friends|request|invite|declined|coins/i.test(data)) notify(data, 'good');
+    void refresh();
+    return data;
+  }, [notify, refresh]);
+
+  const play = useCallback(async (fn: 'game_roll' | 'game_move' | 'game_forfeit', extra: Record<string, unknown> = {}) => {
+    const id = matchIdRef.current;
+    if (!supabase || !id || busyRef.current) return;
+    busyRef.current = true;
+    try {
+      const { data, error: err } = await supabase.rpc(fn, { p_match: id, ...extra });
+      if (err) { notify(friendlyError(err.message), 'bad'); await callMatch('get_match', id); return; }
+      applyMatch(data as ServerMatch);
+    } finally {
+      busyRef.current = false;
+    }
+  }, [applyMatch, callMatch, notify]);
+
+  const login = useCallback(async (email: string, password: string) => {
+    if (!supabase) return;
+    setError('');
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (err) setError(friendlyError(err.message));
+  }, []);
+
+  const register = useCallback(async (email: string, username: string, password: string, avatar?: string) => {
+    if (!supabase) return;
+    setError('');
+    const name = username.trim();
+    try {
+      const { data: free, error: freeErr } = await supabase.rpc('username_available', { p_username: name });
+      if (freeErr) { setError(friendlyError(freeErr.message)); return; }
+      if (!free) { setError('That username is taken or not valid (3-16 letters, numbers or _).'); return; }
+      pendingAvatar.current = avatar ?? null;
+      const { data, error: err } = await supabase.auth.signUp({ email: email.trim(), password, options: { data: { username: name } } });
+      if (err) { pendingAvatar.current = null; setError(friendlyError(err.message)); return; }
+      if (!data.session) {
+        pendingAvatar.current = null;
+        setError('Account created. Check your email to confirm it, then sign in.');
+      }
+    } catch (e) {
+      setError(friendlyError(e instanceof Error ? e.message : 'Failed to fetch'));
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    if (!supabase) return;
+    if (matchIdRef.current && snapRef.current?.status === 'active') await supabase.rpc('game_forfeit', { p_match: matchIdRef.current });
+    await supabase.auth.signOut();
+  }, []);
+
+  const setAvatar = useCallback(async (dataUrl: string) => {
+    if (!supabase || !uidRef.current) return;
+    if (dataUrl === '') {
+      const { error: err } = await supabase.rpc('clear_avatar');
+      if (err) { notify(err.message, 'bad'); return; }
+      void supabase.storage.from('avatars').remove([`${uidRef.current}/avatar.jpg`]);
+      notify('Profile picture removed', 'info');
+      await refresh();
+      return;
+    }
+    await uploadAvatar(dataUrl);
+  }, [notify, refresh, uploadAvatar]);
+
+  const connect = useCallback(() => {
+    if (!supabase) return;
+    setError('');
+    setConn('connecting');
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) { startSession(data.session.user.id); void refresh(); } else void probe();
+    }).catch(() => { setConn('failed'); setError(friendlyError('Failed to fetch')); });
+  }, [startSession, refresh, probe]);
+
+  // derived values (countdowns are measured from the moment the snapshot arrived)
+  const challengesIn = useMemo<ChallengeIn[]>(() => (social?.challengesIn ?? []).map(c => ({
+    id: c.id, from: c.from, bet: c.bet, expiresAt: socialAt + c.secondsLeft * 1000
+  })), [social, socialAt]);
+  const challengeOut = useMemo<ChallengeOut | null>(() => social?.challengeOut
+    ? { id: social.challengeOut.id, to: social.challengeOut.to, bet: social.challengeOut.bet, expiresAt: socialAt + social.challengeOut.secondsLeft * 1000 }
+    : null, [social, socialAt]);
+  const roomInvites = useMemo<RoomInvite[]>(() => (social?.invites ?? []).filter(i => !dismissed.includes(i.code)), [social, dismissed]);
+
+  return {
+    configured: onlineConfigured, conn, error, social, room: social?.room ?? null, challengesIn, challengeOut, roomInvites,
+    match, turnSecondsLeft, toasts,
+    connect, register, login, logout, setAvatar,
+    refill: () => { void run('claim_refill'); },
+    friendRequest: username => { void run('send_friend_request', { p_username: username }); },
+    friendRespond: (id, accept) => { void run('respond_friend_request', { p_from: id, p_accept: accept }); },
+    friendCancel: id => { void run('cancel_friend_request', { p_to: id }); },
+    friendRemove: id => { void run('remove_friend', { p_friend: id }); },
+    createRoom: () => { void run('create_room'); },
+    joinRoom: code => { void run('join_room', { p_code: code }); },
+    leaveRoom: () => { void run('leave_room'); },
+    startRoom: () => { void run('start_room'); },
+    inviteToRoom: id => { void run('invite_to_room', { p_to: id }); },
+    challenge: (id, bet) => { void run('create_challenge', { p_to: id, p_bet: bet }); },
+    respondChallenge: (id, accept) => { void run('respond_challenge', { p_id: id, p_accept: accept }); },
+    cancelChallenge: id => { void run('cancel_challenge', { p_id: id }); },
+    roll: () => { void play('game_roll'); },
+    move: idx => { void play('game_move', { p_idx: idx }); },
+    forfeit: () => { void play('game_forfeit'); },
+    clearMatch: () => { matchIdRef.current = null; snapRef.current = null; lastSeqRef.current = -1; setMatch(null); void refresh(); },
+    dismissInvite: code => setDismissed(d => [...d, code]),
+    notify
+  };
+}
+
+/* ============================================================================
+   SMALL UI HELPERS
+============================================================================ */
+function useNow(intervalMs = 1000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
+    return () => window.clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+const Coin: React.FC<{ className?: string }> = ({ className = 'w-4 h-4 text-amber-400' }) => (
+  <svg className={className} fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+    <path d="M10 2a8 8 0 100 16 8 8 0 000-16zM8 7a1 1 0 011-1h2a1 1 0 110 2H9v1h2a2 2 0 010 4H9v1a1 1 0 11-2 0v-1H6a1 1 0 110-2h2V9H6a1 1 0 010-2h2V7z" />
+  </svg>
+);
+
+const STATUS_TEXT: Record<PresenceStatus, string> = { idle: 'Available', in_room: 'In a room', in_match: 'In a match' };
+const STATUS_DOT: Record<PresenceStatus, string> = { idle: 'bg-emerald-400', in_room: 'bg-amber-400', in_match: 'bg-rose-400' };
+
+/** Profile picture when the player has one, otherwise a coloured letter badge. */
+export const Avatar: React.FC<{ id?: string; name: string; av?: number; size?: number; className?: string }> = ({ id, name, av = 0, size = 40, className = '' }) => {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => { setBroken(false); }, [name, av]);
+  const style = { width: size, height: size, fontSize: size * 0.42 };
+  if (av > 0 && id && SUPABASE_URL && !broken) {
+    return (
+      <img
+        src={avatarUrl(id, av)}
+        alt={`${name}'s picture`}
+        width={size} height={size} loading="lazy" onError={() => setBroken(true)}
+        className={`shrink-0 rounded-xl object-cover border border-white/10 bg-slate-800 ${className}`}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+  return (
+    <div
+      className={`shrink-0 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white border border-white/10 ${className}`}
+      style={style}
+    >
+      {name.charAt(0).toUpperCase()}
+    </div>
+  );
+};
+
+const btn = 'px-3 py-2 rounded-xl text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed';
+
+/* ============================================================================
+   SIGN-IN CARD
+============================================================================ */
+const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [user, setUser] = useState('');
+  const [pass, setPass] = useState('');
+  const [pic, setPic] = useState<string | null>(null);
+  const [picError, setPicError] = useState('');
+  const [working, setWorking] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const ready = client.configured && client.conn === 'open';
+  const canSubmit = ready && !working && !!email.trim() && !!pass && (mode === 'login' || !!user.trim());
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    setWorking(true);
+    try {
+      if (mode === 'login') await client.login(email, pass);
+      else await client.register(email, user, pass, pic ?? undefined);
+    } finally {
+      setWorking(false);
+    }
+  };
+  const onEnter = (e: React.KeyboardEvent) => { if (e.key === 'Enter') void submit(); };
+  const field = 'w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-bold focus:outline-none focus:border-blue-500';
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 space-y-5">
+      <div className="flex items-center gap-3">
+        <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20"><Globe size={24} /></div>
+        <div>
+          <h2 className="text-xl font-black">Play Online</h2>
+          <p className="text-xs text-slate-400">Rooms, friends and coin-bet challenges</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
+        {(['login', 'register'] as const).map(m => (
+          <button key={m} onClick={() => setMode(m)} className={`py-2.5 rounded-xl font-bold text-xs uppercase transition ${mode === m ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>
+            {m === 'login' ? 'Sign in' : 'Create account'}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'register' && (
+        <div className="flex items-center gap-4">
+          <button onClick={() => fileRef.current?.click()} aria-label="Choose profile picture"
+            className="relative w-20 h-20 shrink-0 rounded-2xl bg-slate-950 border-2 border-dashed border-slate-700 hover:border-blue-500 overflow-hidden flex items-center justify-center text-slate-500 transition">
+            {pic ? <img src={pic} alt="Your picture" className="w-full h-full object-cover" /> : <Camera size={26} />}
+          </button>
+          <div className="min-w-0">
+            <p className="text-sm font-bold">Profile picture</p>
+            <p className="text-xs text-slate-500">Optional. Friends and opponents will see it next to your name.</p>
+            {pic && <button onClick={() => setPic(null)} className="text-[11px] font-bold text-rose-400 mt-1">Remove</button>}
+          </div>
+          <input
+            ref={fileRef} type="file" accept="image/*" className="hidden"
+            onChange={async e => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f) return;
+              try { setPic(await fileToAvatar(f)); setPicError(''); } catch (err) { setPicError(err instanceof Error ? err.message : 'Could not use that image.'); }
+            }}
+          />
+        </div>
+      )}
+      {picError && <p className="text-xs font-bold text-rose-400">{picError}</p>}
+
+      <div className="space-y-3">
+        <input value={email} onChange={e => setEmail(e.target.value)} onKeyDown={onEnter} type="email" placeholder="Email" autoCapitalize="off" autoComplete="email" className={field} />
+        {mode === 'register' && (
+          <input value={user} onChange={e => setUser(e.target.value)} onKeyDown={onEnter} placeholder="Username (shown to other players)" maxLength={16} autoCapitalize="off" autoComplete="nickname" className={field} />
+        )}
+        <input value={pass} onChange={e => setPass(e.target.value)} onKeyDown={onEnter} type="password" placeholder="Password (6+ characters)" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} className={field} />
+      </div>
+
+      {client.error && <p className="text-xs font-bold text-rose-400">{client.error}</p>}
+      {client.configured && client.conn === 'connecting' && <p className="text-xs font-bold text-slate-400">Connecting…</p>}
+
+      {client.configured && client.conn === 'failed' ? (
+        <button onClick={client.connect} className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 font-black text-sm uppercase tracking-wider transition">Retry connection</button>
+      ) : (
+        <button onClick={() => void submit()} disabled={!canSubmit} className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed">
+          {working ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account (5,000 coins)'}
+        </button>
+      )}
+    </motion.div>
+  );
+};
+
+/* ============================================================================
+   BET PICKER (500, 1000, 1500 ...)
+============================================================================ */
+const BetPicker: React.FC<{ bet: number; setBet: (b: number) => void; coins: number }> = ({ bet, setBet, coins }) => (
+  <div className="space-y-2">
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-sm font-bold text-slate-300">Bet per player</h3>
+      <span className="text-xs text-slate-400 flex items-center gap-1">Winner takes <Coin className="w-3.5 h-3.5 text-amber-400" /><b className="text-amber-400">{(bet * 2).toLocaleString()}</b></span>
+    </div>
+    <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+      {BET_OPTIONS.map(b => (
+        <button
+          key={b} onClick={() => setBet(b)} disabled={b > coins}
+          className={`py-2.5 rounded-xl text-xs font-black transition disabled:opacity-30 disabled:cursor-not-allowed ${bet === b ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+        >
+          {b.toLocaleString()}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+/* ============================================================================
+   ONLINE HUB
+============================================================================ */
+type Tab = 'challenge' | 'friends' | 'rooms';
+
+export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void }> = ({ client, onOpenMatch }) => {
+  const [tab, setTab] = useState<Tab>('challenge');
+  const [bet, setBet] = useState<number>(BET_OPTIONS[0]);
+  const [friendName, setFriendName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const now = useNow();
+
+  const { social, room, match, challengeOut } = client;
+  if (client.conn !== 'authed' || !social) {
+    return <AuthCard client={client} />;
+  }
+
+  const me = social.me;
+  const iAmBusy = !!room || (!!match && !match.result);
+  const friendNames = new Set(social.friends.map(f => f.username.toLowerCase()));
+  const outgoing = new Set(social.outgoing.map(n => n.username.toLowerCase()));
+  const canChallenge = (status: PresenceStatus) => status === 'idle' && !challengeOut && !iAmBusy && me.coins >= bet;
+  const whyNot = (status: PresenceStatus) =>
+    iAmBusy ? 'Leave your room or match first' : challengeOut ? 'You already have a challenge pending'
+      : me.coins < bet ? 'Not enough coins for this bet' : status !== 'idle' ? 'This player is busy' : 'Challenge';
+
+  const tabBtn = (id: Tab, label: string, badge = 0) => (
+    <button onClick={() => setTab(id)} className={`relative py-2.5 rounded-xl font-bold text-xs uppercase transition ${tab === id ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>
+      {label}
+      {badge > 0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">{badge}</span>}
+    </button>
+  );
+
+  const sortedFriends = [...social.friends].sort((a, b) => Number(b.online) - Number(a.online) || a.username.localeCompare(b.username));
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-3xl space-y-4">
+      {/* wallet */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4">
+        <Avatar id={me.id} name={me.username} av={me.av} size={48} />
+        <div className="min-w-0 flex-1">
+          <h2 className="font-black text-lg leading-tight truncate">{me.username}</h2>
+          <p className="text-xs text-slate-400">{me.wins} wins · {me.losses} losses</p>
+        </div>
+        <div className="text-right shrink-0">
+          <p className="text-[10px] uppercase font-bold text-slate-500">Online wallet</p>
+          <p className="flex items-center gap-1.5 justify-end font-black text-amber-400"><Coin />{me.coins.toLocaleString()}</p>
+        </div>
+        <button onClick={client.logout} aria-label="Sign out" title="Sign out" className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"><LogOut size={16} /></button>
+      </div>
+
+      {me.refillReady && (
+        <button onClick={client.refill} className="w-full py-3 rounded-2xl bg-emerald-600/20 border border-emerald-500/30 text-emerald-300 font-bold text-xs hover:bg-emerald-600/30 transition">
+          Low on coins: claim 1,000 free coins (once a day)
+        </button>
+      )}
+
+      {match && !match.result && (
+        <button onClick={onOpenMatch} className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-xs uppercase tracking-wider hover:brightness-110 transition">
+          Match in progress: return to the board
+        </button>
+      )}
+
+      <div className="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
+        {tabBtn('challenge', 'Challenge')}
+        {tabBtn('friends', 'Friends', social.incoming.length)}
+        {tabBtn('rooms', 'Rooms')}
+      </div>
+
+      {/* ---------- CHALLENGE ---------- */}
+      {tab === 'challenge' && (
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+          <BetPicker bet={bet} setBet={setBet} coins={me.coins} />
+
+          {challengeOut && (
+            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
+              <p className="text-xs font-bold text-amber-300 min-w-0">
+                Waiting for {challengeOut.to} to accept {challengeOut.bet.toLocaleString()} each… {Math.max(0, Math.ceil((challengeOut.expiresAt - now) / 1000))}s
+              </p>
+              <button onClick={() => client.cancelChallenge(challengeOut.id)} className={`${btn} bg-slate-800 hover:bg-slate-700 shrink-0`}>Cancel</button>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <h3 className="text-sm font-bold text-slate-300">Players online ({social.players.length})</h3>
+            {social.players.length === 0 && (
+              <p className="text-xs text-slate-500 p-4 rounded-2xl bg-slate-950 border border-slate-800">
+                Nobody else is online right now. Open the game on another device or browser and create a second account to try it.
+              </p>
+            )}
+            {social.players.map(p => {
+              const isFriend = friendNames.has(p.username.toLowerCase());
+              const pending = outgoing.has(p.username.toLowerCase());
+              return (
+                <div key={p.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                  <Avatar id={p.id} name={p.username} av={p.av} />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-sm truncate">{p.username}</p>
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${STATUS_DOT[p.status]}`} />{STATUS_TEXT[p.status]} · {p.wins}W {p.losses}L</p>
+                  </div>
+                  {!isFriend && (
+                    <button onClick={() => client.friendRequest(p.username)} disabled={pending} aria-label={`Add ${p.username} as friend`} title={pending ? 'Request sent' : 'Add friend'} className={`${btn} bg-slate-800 hover:bg-slate-700 px-2.5`}>
+                      {pending ? <Check size={14} /> : <UserPlus size={14} />}
+                    </button>
+                  )}
+                  <button onClick={() => client.challenge(p.id, bet)} disabled={!canChallenge(p.status)} title={whyNot(p.status)} className={`${btn} bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950`}>
+                    Challenge
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ---------- FRIENDS ---------- */}
+      {tab === 'friends' && (
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+          <div className="space-y-2">
+            <h3 className="text-sm font-bold text-slate-300">Add a friend</h3>
+            <div className="flex gap-2">
+              <input
+                value={friendName} onChange={e => setFriendName(e.target.value)} maxLength={16} autoCapitalize="off" placeholder="Their username"
+                onKeyDown={e => { if (e.key === 'Enter' && friendName.trim()) { client.friendRequest(friendName.trim()); setFriendName(''); } }}
+                className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-bold focus:outline-none focus:border-blue-500"
+              />
+              <button onClick={() => { client.friendRequest(friendName.trim()); setFriendName(''); }} disabled={!friendName.trim()} className={`${btn} bg-blue-600 hover:bg-blue-500 px-4`}>Send request</button>
+            </div>
+          </div>
+
+          {social.incoming.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-300">Friend requests ({social.incoming.length})</h3>
+              {social.incoming.map(r => (
+                <div key={r.username} className="p-3 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-center gap-3">
+                  <Avatar id={r.id} name={r.username} av={r.av} />
+                  <p className="flex-1 min-w-0 font-bold text-sm truncate">{r.username}</p>
+                  <button onClick={() => client.friendRespond(r.id, true)} className={`${btn} bg-emerald-600 hover:bg-emerald-500`}>Accept</button>
+                  <button onClick={() => client.friendRespond(r.id, false)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Decline</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {social.outgoing.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-300">Sent requests</h3>
+              {social.outgoing.map(r => (
+                <div key={r.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                  <Avatar id={r.id} name={r.username} av={r.av} />
+                  <p className="flex-1 min-w-0 text-sm truncate"><b>{r.username}</b> <span className="text-slate-500 text-xs">· pending</span></p>
+                  <button onClick={() => client.friendCancel(r.id)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Cancel</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold text-slate-300">Your friends ({social.friends.length})</h3>
+            {social.friends.length > 0 && <BetPicker bet={bet} setBet={setBet} coins={me.coins} />}
+            {social.friends.length === 0 && <p className="text-xs text-slate-500 p-4 rounded-2xl bg-slate-950 border border-slate-800">No friends yet. Send a request by username, or tap the + next to someone in the Challenge tab.</p>}
+            {sortedFriends.map(f => (
+              <div key={f.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-2 sm:gap-3">
+                <Avatar id={f.id} name={f.username} av={f.av} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-sm truncate">{f.username}</p>
+                  <p className="text-[11px] flex items-center gap-1.5 text-slate-500">
+                    <span className={`w-2 h-2 rounded-full ${f.online ? STATUS_DOT[f.status] : 'bg-slate-600'}`} />
+                    {f.online ? (f.status === 'idle' ? 'Online' : STATUS_TEXT[f.status]) : 'Offline'}
+                  </p>
+                </div>
+                {f.online && room && !room.inMatch && f.status === 'idle' && (
+                  <button onClick={() => client.inviteToRoom(f.id)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                )}
+                <button onClick={() => client.challenge(f.id, bet)} disabled={!f.online || !canChallenge(f.status)} title={f.online ? whyNot(f.status) : 'Offline'} className={`${btn} bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950`}>
+                  Challenge
+                </button>
+                <button onClick={() => client.friendRemove(f.id)} aria-label={`Remove ${f.username}`} title="Remove friend" className={`${btn} bg-slate-800 hover:bg-rose-600/60 px-2.5`}><X size={14} /></button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ---------- ROOMS ---------- */}
+      {tab === 'rooms' && (
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+          {!room ? (
+            <>
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-slate-300">Create a private room</h3>
+                <p className="text-xs text-slate-500">Up to 4 players. Share the code or invite friends. No bet.</p>
+                <button onClick={client.createRoom} disabled={iAmBusy} className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40">Create room</button>
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-slate-300">Join with a code</h3>
+                <div className="flex gap-2">
+                  <input
+                    value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())} maxLength={6} autoCapitalize="characters" placeholder="6-character code"
+                    onKeyDown={e => { if (e.key === 'Enter' && joinCode.length === 6) client.joinRoom(joinCode); }}
+                    className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-black tracking-widest uppercase focus:outline-none focus:border-blue-500"
+                  />
+                  <button onClick={() => client.joinRoom(joinCode)} disabled={joinCode.length !== 6 || iAmBusy} className={`${btn} bg-blue-600 hover:bg-blue-500 px-5`}>Join</button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-center space-y-2">
+                <p className="text-[11px] uppercase font-bold text-slate-500">Room code</p>
+                <div className="flex items-center justify-center gap-3">
+                  <span className="text-3xl sm:text-4xl font-black tracking-[0.25em] text-white">{room.code}</span>
+                  <button
+                    onClick={() => { void navigator.clipboard?.writeText(room.code).then(() => client.notify('Code copied', 'good')).catch(() => client.notify('Copy failed', 'bad')); }}
+                    aria-label="Copy room code" className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700"
+                  ><Copy size={16} /></button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2"><Users size={14} /> Players ({room.players.length}/{room.max})</h3>
+                {room.players.map(p => (
+                  <div key={p.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                    <Avatar id={p.id} name={p.username} av={p.av} size={36} />
+                    <p className="flex-1 min-w-0 font-bold text-sm truncate">{p.username}{p.username === me.username && <span className="text-slate-500 font-medium"> (you)</span>}</p>
+                    {p.color && <span className="w-3 h-3 rounded-full" style={{ backgroundColor: COLOR_THEMES[p.color].primary }} />}
+                    {p.username === room.host && <Crown size={16} className="text-amber-400" />}
+                  </div>
+                ))}
+              </div>
+
+              {!room.inMatch && social.friends.some(f => f.online && f.status === 'idle') && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-300">Invite friends</h3>
+                  {social.friends.filter(f => f.online && f.status === 'idle').map(f => (
+                    <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                      <Avatar id={f.id} name={f.username} av={f.av} size={32} />
+                      <p className="flex-1 min-w-0 font-bold text-sm truncate">{f.username}</p>
+                      <button onClick={() => client.inviteToRoom(f.id)} disabled={room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                {room.inMatch ? (
+                  <button onClick={onOpenMatch} className="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-xs uppercase tracking-wider">Return to match</button>
+                ) : (
+                  <>
+                    {room.host === me.username ? (
+                      <button onClick={client.startRoom} disabled={room.players.length < 2} className="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-xs uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed">
+                        {room.players.length < 2 ? 'Waiting for players…' : `Start match (${room.players.length} players)`}
+                      </button>
+                    ) : (
+                      <p className="flex-1 py-3.5 text-center text-xs font-bold text-slate-400">Waiting for {room.host} to start…</p>
+                    )}
+                    <button onClick={client.leaveRoom} className="px-5 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 font-bold text-xs">Leave</button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </motion.div>
+  );
+};
+
+/* ============================================================================
+   GLOBAL OVERLAYS: toasts, room invites, incoming bet challenges (shown on every screen)
+============================================================================ */
+export const OnlineOverlays: React.FC<{ client: OnlineClient; onOpenHub: () => void }> = ({ client, onOpenHub }) => {
+  const now = useNow(500);
+  const challenge = client.challengesIn.find(c => c.expiresAt > now);
+  const coins = client.social?.me.coins ?? 0;
+  const tone = { info: 'border-slate-700 bg-slate-900', good: 'border-emerald-500/40 bg-emerald-950', bad: 'border-rose-500/40 bg-rose-950' };
+
+  return (
+    <>
+      <div className="fixed top-3 inset-x-0 z-[70] flex flex-col items-center gap-2 px-3 pointer-events-none">
+        <AnimatePresence>
+          {client.toasts.map(t => (
+            <motion.div key={t.id} initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+              className={`max-w-sm w-full px-4 py-2.5 rounded-2xl border text-xs font-bold shadow-xl ${tone[t.tone]}`}>
+              {t.text}
+            </motion.div>
+          ))}
+          {client.roomInvites.map(inv => (
+            <motion.div key={inv.code} initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+              className="pointer-events-auto max-w-sm w-full px-4 py-3 rounded-2xl border border-blue-500/40 bg-slate-900 shadow-xl flex items-center gap-3">
+              <p className="flex-1 min-w-0 text-xs font-bold"><b className="text-blue-300">{inv.from}</b> invited you to a room</p>
+              <button onClick={() => { client.joinRoom(inv.code); client.dismissInvite(inv.code); onOpenHub(); }} className={`${btn} bg-blue-600 hover:bg-blue-500`}>Join</button>
+              <button onClick={() => client.dismissInvite(inv.code)} aria-label="Dismiss" className={`${btn} bg-slate-800 px-2.5`}><X size={14} /></button>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+
+      <AnimatePresence>
+        {challenge && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="dialog" aria-label="Challenge received"
+            className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
+            <motion.div initial={{ scale: 0.9, y: 16 }} animate={{ scale: 1, y: 0 }} className="w-full max-w-sm bg-slate-900 border border-amber-500/30 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center border border-amber-500/20"><Flag size={26} /></div>
+              <div>
+                <h2 className="text-xl font-black">{challenge.from} challenges you!</h2>
+                <p className="text-xs text-slate-400 mt-1">1v1 Ludo. Each player bets, the winner takes the pot.</p>
+              </div>
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex justify-around">
+                <div><p className="text-[10px] uppercase font-bold text-slate-500">Your bet</p><p className="text-lg font-black text-amber-400">{challenge.bet.toLocaleString()}</p></div>
+                <div><p className="text-[10px] uppercase font-bold text-slate-500">Winner gets</p><p className="text-lg font-black text-emerald-400">{(challenge.bet * 2).toLocaleString()}</p></div>
+              </div>
+              {coins < challenge.bet && <p className="text-xs font-bold text-rose-400">You only have {coins.toLocaleString()} coins.</p>}
+              <div className="flex gap-3">
+                <button onClick={() => client.respondChallenge(challenge.id, true)} disabled={coins < challenge.bet} className="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed">
+                  Accept · {Math.max(0, Math.ceil((challenge.expiresAt - now) / 1000))}s
+                </button>
+                <button onClick={() => client.respondChallenge(challenge.id, false)} className="flex-1 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 font-black text-sm uppercase tracking-wider transition">Decline</button>
+              </div>
+              {client.challengesIn.length > 1 && <p className="text-[11px] text-slate-500">+{client.challengesIn.length - 1} more waiting</p>}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+};
