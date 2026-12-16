@@ -1,8 +1,8 @@
 # Ludo Master Pro
 
 Ludo with bots and pass & play (works with no setup), plus **online play**: accounts with your own name and
-profile picture, friend requests, online/offline friends, private rooms, and 1v1 coin-bet challenges
-(500, 1,000, 1,500 ... 5,000).
+profile picture, friend requests, online/offline friends, private rooms, 1v1 coin-bet challenges
+(500, 1,000, 1,500 ... 5,000), and **text + voice chat** during matches.
 
 ```
 Browser (Vercel, static site)  <---->  Supabase  (Auth + Postgres + Storage + Realtime)
@@ -15,6 +15,8 @@ There is **no game server to host**. Everything online runs inside Supabase:
 * **Dice, rules, bets and payouts** = Postgres functions in `supabase/schema.sql`. The browser can only *ask* to
   roll or move; the database rolls the dice, checks the move, holds the bets and pays the winner, so nobody can cheat.
 * **Instant updates** = Supabase Realtime (with a 10-second refresh as a safety net).
+* **Chat** = messages stored in Postgres (only the players of that match / room can read them).
+* **Voice** = WebRTC between the players. The audio goes player to player; Supabase only passes the small handshake messages.
 
 ---
 
@@ -73,6 +75,27 @@ Without the two variables the game still runs offline; only the Online screen sa
 
 ---
 
+## Chat and voice
+* **Text chat:** tap the blue chat button during an online match (or use "Room chat" in a room lobby). There are quick replies
+  (GG, Nice move!, ...), a pop-up for new messages while the chat is closed, and **Mute <player>** to hide someone.
+  Messages are limited to 200 characters and 1 message per second.
+* **Voice chat:** tap the **mic button** at the top of the board (or "Join voice" in the chat panel). Every player who wants to talk
+  taps it and allows the microphone. A green ring shows who is speaking; tap the mic again to mute yourself. Voice only works
+  on an **https://** page (Vercel is https) and only between the players of a running match.
+* **If voice says "can't connect":** direct player-to-player audio is blocked by some mobile and office networks. The fix is a
+  TURN relay server. Get TURN credentials from a TURN provider (many have a free tier, check their current limits) or run your own
+  coturn, then add these three variables on Vercel and redeploy:
+
+  | Name | Example |
+  |------|---------|
+  | `VITE_TURN_URL` | `turn:your-turn-host:3478,turns:your-turn-host:443?transport=tcp` |
+  | `VITE_TURN_USERNAME` | your TURN username |
+  | `VITE_TURN_CREDENTIAL` | your TURN password |
+
+  (Chat always works; only voice needs this.)
+* **Updating an existing project:** if you set up Supabase before chat existed, open **SQL Editor** and run the new
+  `supabase/schema.sql` again. It is safe to re-run and only adds the new chat/voice tables and functions.
+
 ## How online play works
 * **Friends:** send a request by username (or the + next to an online player). When it is accepted you see each other
   as Online / In a match / Offline. You count as online while the app is open (it checks in every ~10 s).
@@ -94,5 +117,6 @@ Without the two variables the game still runs offline; only the Online screen sa
 ## Files
 * `src/App.tsx` the game screens, `src/ludo_online.tsx` online screens + Supabase connection
 * `src/online_playback.ts` animates the server's results (dice tumble, token walking)
+* `src/online_chat.tsx` text chat, `src/online_voice.ts` voice (WebRTC)
 * `src/shared/ludo_engine.ts` the offline engine (the database engine in `schema.sql` follows the same rules)
 * `supabase/schema.sql` tables, security rules, the game engine and all online actions
