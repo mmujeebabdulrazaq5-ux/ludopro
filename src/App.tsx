@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Trophy, ShoppingBag, Play, Users, Bot, Volume2, VolumeX, Gift,
   MessageSquare, FileText, LayoutGrid, Crown, SwatchBook, ArrowLeft,
-  Send, RotateCw, Pause, Globe, Flag, Camera, Trash2
+  Send, RotateCw, Pause, Globe, Flag, Camera, Trash2, Mic, MicOff
 } from 'lucide-react';
 import {
   BOARD_SIZE, FINISH, SAFE_INDICES, MAIN_CIRCUIT, COLOR_THEMES, DEFAULT_RULES, initialGame,
@@ -14,6 +14,8 @@ import type {
 } from './shared/ludo_engine';
 import { Avatar, OnlineHub, OnlineOverlays, fetchLeaderboard, fileToAvatar, useOnlineClient } from './ludo_online';
 import { Playback } from './online_playback';
+import { ChatBody, ChatSheet, useChat } from './online_chat';
+import { useVoice } from './online_voice';
 
 /* ============================================================================
    SOUND ENGINE (Web Audio synth, no assets)
@@ -615,6 +617,7 @@ export default function App() {
   const [aiPlayerCount, setAiPlayerCount] = useState(4);   // Computer mode: you + (n - 1) bots
   const [paused, setPaused] = useState(false);
   const [confirmForfeit, setConfirmForfeit] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [customRules, setCustomRules] = useState<HouseRules>(DEFAULT_RULES);
 
   // The running match
@@ -661,6 +664,25 @@ export default function App() {
   const fast = game.rules.fastMode;
   const account = online.social?.me ?? null;            // signed-in online account (name + picture come from here)
   const displayName = account?.username ?? userProfile.username;
+
+  // online chat (text) + voice, for the running match and for the room lobby
+  const matchChat = useChat(online.match ? `match:${online.match.id}` : null, account?.id ?? null, {
+    open: chatOpen,
+    onIncoming: m => online.notify(`${m.username}: ${m.body.slice(0, 60)}`, 'info')
+  });
+  const roomChat = useChat(online.room && !online.room.inMatch ? `room:${online.room.code}` : null, account?.id ?? null, {
+    open: currentScreen === 'ONLINE',
+    onIncoming: m => online.notify(`${m.username}: ${m.body.slice(0, 60)}`, 'info')
+  });
+  const voice = useVoice({
+    matchId: online.match?.id ?? null,
+    myId: account?.id ?? null,
+    memberIds: online.match?.players.map(p => p.id) ?? [],
+    active: online.match?.status === 'active',
+    mutedIds: matchChat.muted
+  });
+  useEffect(() => { if (voice.error) online.notify(voice.error, 'bad'); }, [voice.error]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!inOnline) setChatOpen(false); }, [inOnline]);
   const level = levelOf(userProfile.xp);
   const rank = rankOf(level);
   const matchInProgress = game.phase !== 'IDLE' && game.phase !== 'OVER';
@@ -935,7 +957,7 @@ export default function App() {
         name={seatName(color)}
         avatar={(() => {
           const mp = online.match?.players.find(x => x.color === color);
-          return mp ? <Avatar id={mp.id} name={mp.username} av={mp.av} size={20} className="!rounded-md" /> : undefined;
+          return mp ? <Avatar id={mp.id} name={mp.username} av={mp.av} size={20} className={`!rounded-md ${voice.speaking[mp.id] ? 'ring-2 ring-emerald-400' : ''}`} /> : undefined;
         })()}
         home={homeCount(color)}
         dice={
@@ -1267,7 +1289,13 @@ export default function App() {
 
         {/* ---------------- ONLINE HUB ---------------- */}
         {currentScreen === 'ONLINE' && (
-          <OnlineHub client={online} onOpenMatch={() => setCurrentScreen('GAME')} />
+          <OnlineHub
+            client={online}
+            onOpenMatch={() => setCurrentScreen('GAME')}
+            roomChat={online.room && !online.room.inMatch && account ? (
+              <ChatBody chat={roomChat} myId={account.id} people={online.room.players.map(p => ({ id: p.id, username: p.username }))} heightClass="h-44" />
+            ) : null}
+          />
         )}
 
         {/* ---------------- SCREEN 3: ACTIVE GAMEPLAY BOARD ---------------- */}
@@ -1289,13 +1317,22 @@ export default function App() {
                     {showTimer ? `${inOnline ? online.turnSecondsLeft : game.timer}s` : '···'}
                   </span>
                   {!game.winner && (inOnline ? (
-                    <button
-                      onClick={() => setConfirmForfeit(true)}
-                      aria-label="Forfeit match"
-                      className="ml-1 w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-rose-600/60 text-slate-200 flex items-center justify-center transition"
-                    >
-                      <Flag size={18} />
-                    </button>
+                    <>
+                      <button
+                        onClick={() => { if (!voice.joined) void voice.join(); else voice.toggleMute(); }}
+                        aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute microphone' : 'Mute microphone'}
+                        className={`ml-1 w-10 h-10 -my-1 rounded-xl flex items-center justify-center transition ${!voice.joined ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : voice.muted ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}
+                      >
+                        {voice.joined && voice.muted ? <MicOff size={18} /> : <Mic size={18} />}
+                      </button>
+                      <button
+                        onClick={() => setConfirmForfeit(true)}
+                        aria-label="Forfeit match"
+                        className="w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-rose-600/60 text-slate-200 flex items-center justify-center transition"
+                      >
+                        <Flag size={18} />
+                      </button>
+                    </>
                   ) : (
                     <button
                       onClick={() => setPaused(true)}
@@ -1390,6 +1427,33 @@ export default function App() {
               </div>
               )}
             </aside>
+
+            {/* Online chat: floating button + slide-up panel */}
+            {inOnline && account && online.match && !game.winner && !chatOpen && (
+              <button
+                onClick={() => setChatOpen(true)}
+                aria-label="Open chat"
+                className="fixed bottom-4 right-4 z-40 w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-500 shadow-xl shadow-blue-900/50 flex items-center justify-center transition"
+              >
+                <MessageSquare size={22} />
+                {matchChat.unread > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 text-[11px] font-black flex items-center justify-center">{matchChat.unread}</span>
+                )}
+              </button>
+            )}
+            <AnimatePresence>
+              {chatOpen && inOnline && account && online.match && (
+                <ChatSheet onClose={() => setChatOpen(false)}>
+                  <ChatBody
+                    chat={matchChat}
+                    voice={voice}
+                    myId={account.id}
+                    people={online.match.players.map(p => ({ id: p.id, username: p.username, color: p.color }))}
+                    heightClass="h-56"
+                  />
+                </ChatSheet>
+              )}
+            </AnimatePresence>
 
             {/* Pause Menu */}
             <AnimatePresence>

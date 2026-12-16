@@ -610,7 +610,7 @@ const BetPicker: React.FC<{ bet: number; setBet: (b: number) => void; coins: num
 ============================================================================ */
 type Tab = 'challenge' | 'friends' | 'rooms';
 
-export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void }> = ({ client, onOpenMatch }) => {
+export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void; roomChat?: React.ReactNode }> = ({ client, onOpenMatch, roomChat }) => {
   const [tab, setTab] = useState<Tab>('challenge');
   const [bet, setBet] = useState<number>(BET_OPTIONS[0]);
   const [friendName, setFriendName] = useState('');
@@ -835,6 +835,13 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                   </div>
                 ))}
               </div>
+
+              {!room.inMatch && roomChat && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-300">Room chat</h3>
+                  {roomChat}
+                </div>
+              )}
 
               {!room.inMatch && social.friends.some(f => f.online && f.status === 'idle') && (
                 <div className="space-y-2">
