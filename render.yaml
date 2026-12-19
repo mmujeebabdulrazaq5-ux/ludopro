@@ -1,0 +1,14 @@
+# Render Blueprint: "New > Blueprint" and pick this repo. Creates the multiplayer server.
+services:
+  - type: web
+    name: ludo-master-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build:server
+    startCommand: npm run start:server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: DATABASE_URL
+        sync: false   # paste your Postgres URL in the Render dashboard

@@ -1,32 +1,41 @@
 {
   "name": "ludo-master-pro",
-  "version": "3.0.0",
-  "private": true,
-  "description": "Ludo Master Pro: React game on Vercel + Supabase for accounts, friends and coin-bet matches",
-  "engines": {
-    "node": ">=18"
-  },
-  "dependencies": {
-    "@supabase/supabase-js": "^2.120.0",
-    "framer-motion": "^15.0.2",
-    "lucide-react": "^1.91.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
-  },
-  "devDependencies": {
-    "@types/react": "^18.3.32",
-    "@types/react-dom": "^18.3.7",
-    "@vitejs/plugin-react": "^4.7.0",
-    "autoprefixer": "^10.7.1",
-    "postcss": "^8.5.35",
-    "tailwindcss": "^3.4.19",
-    "typescript": "^5.9.3",
-    "vite": "^5.4.21"
-  },
+  "version": "2.0.0",
+  "description": "Ludo Master Pro: React game (Vercel) + WebSocket multiplayer server (Render)",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "dev:server": "tsx watch src/server/ludo_server.ts",
+    "build:server": "esbuild src/server/ludo_server.ts --bundle --platform=node --format=cjs --target=node18 --external:pg-native --external:bufferutil --external:utf-8-validate --outfile=dist-server/ludo_server.js",
+    "start:server": "node dist-server/ludo_server.js"
+  },
+  "dependencies": {
+    "framer-motion": "^15.0.2",
+    "lucide-react": "^1.89.0",
+    "pg": "^8.23.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.7.1",
+    "esbuild": "^0.28.2",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^3.4.19",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=18"
   }
 }
