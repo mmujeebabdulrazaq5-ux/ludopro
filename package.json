@@ -12,6 +12,7 @@
     "start:server": "node dist-server/ludo_server.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "framer-motion": "^15.0.2",
     "lucide-react": "^1.89.0",
     "pg": "^8.23.1",
