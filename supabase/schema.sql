@@ -903,3 +903,92 @@ end $$;
 
 -- make the new functions visible to the API right away
 notify pgrst, 'reload schema';
+
+-- ------------------------------------------------------------------ PKR Coin Purchase Orders (Live Supabase + Auto-Credit on Approval)
+create table if not exists public.coin_orders (
+  id             uuid primary key default gen_random_uuid(),
+  order_ref      text unique not null,
+  user_id        uuid not null references public.profiles(id) on delete cascade,
+  pack_id        text not null,
+  coins          integer not null check (coins > 0),
+  price_pkr      integer not null check (price_pkr > 0),
+  method         text not null,                              -- jazzcash | easypaisa | sadapay | card
+  account_ref    text not null default '',                   -- player mobile number or masked card
+  transaction_id text not null default '',                   -- optional TID / receipt reference
+  status         text not null default 'pending',            -- pending | paid | rejected
+  created_at     timestamptz not null default now(),
+  paid_at        timestamptz
+);
+alter table public.coin_orders add column if not exists account_ref text not null default '';
+alter table public.coin_orders add column if not exists transaction_id text not null default '';
+
+alter table public.coin_orders enable row level security;
+drop policy if exists p_coin_orders_self on public.coin_orders;
+create policy p_coin_orders_self on public.coin_orders for select to authenticated using (user_id = auth.uid());
+grant select on public.coin_orders to authenticated;
+
+-- Create a verified coin order from the signed-in player
+create or replace function public.create_coin_order(
+  p_pack_id text,
+  p_method text,
+  p_account_ref text,
+  p_tx_id text default ''
+) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_uid   uuid := auth.uid();
+  v_coins int;
+  v_pkr   int;
+  v_ref   text;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in to your online account first.';
+  end if;
+
+  if p_method not in ('jazzcash', 'easypaisa', 'sadapay', 'card') then
+    raise exception 'Unsupported payment method.';
+  end if;
+
+  case p_pack_id
+    when 'pkr-1000'  then v_coins := 1000;  v_pkr := 300;
+    when 'pkr-2500'  then v_coins := 2500;  v_pkr := 700;
+    when 'pkr-5000'  then v_coins := 5000;  v_pkr := 1350;
+    when 'pkr-10000' then v_coins := 10000; v_pkr := 2500;
+    when 'pkr-25000' then v_coins := 25000; v_pkr := 6000;
+    when 'pkr-50000' then v_coins := 50000; v_pkr := 11000;
+    else raise exception 'Invalid coin pack.';
+  end case;
+
+  v_ref := 'LMP-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
+
+  insert into public.coin_orders (order_ref, user_id, pack_id, coins, price_pkr, method, account_ref, transaction_id, status)
+  values (v_ref, v_uid, p_pack_id, v_coins, v_pkr, p_method, left(trim(coalesce(p_account_ref, '')), 64), left(trim(coalesce(p_tx_id, '')), 64), 'pending');
+
+  return jsonb_build_object(
+    'order_ref', v_ref,
+    'pack_id', p_pack_id,
+    'coins', v_coins,
+    'price_pkr', v_pkr,
+    'method', p_method,
+    'status', 'pending'
+  );
+end $$;
+
+grant execute on function public.create_coin_order(text, text, text, text) to authenticated;
+
+-- Auto-credit player's online coins when admin changes status from 'pending' to 'paid' in Supabase Table Editor
+create or replace function public.trg_credit_paid_coin_order() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if old.status <> 'paid' and new.status = 'paid' then
+    new.paid_at := coalesce(new.paid_at, now());
+    update public.profiles set coins = coins + new.coins where id = new.user_id;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists on_coin_order_paid on public.coin_orders;
+create trigger on_coin_order_paid before update on public.coin_orders
+  for each row execute function public.trg_credit_paid_coin_order();
+
+notify pgrst, 'reload schema';
