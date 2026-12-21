@@ -397,6 +397,10 @@ begin
   perform _abort_stale(me);
   delete from challenges where created_at < now() - interval '1 day';
   delete from room_invites where created_at < now() - interval '10 minutes';
+  if random() < 0.1 then
+    delete from chat_messages where created_at < now() - interval '1 day';
+    delete from match_signals where created_at < now() - interval '1 hour';
+  end if;
 
   select jsonb_build_object(
     'serverNow', now(),
@@ -737,6 +741,86 @@ begin
   return _match_json(p_match);
 end $$;
 
+-- ---------------------------------------------------------------- chat + voice signalling
+create table if not exists public.chat_messages (
+  id         bigserial primary key,
+  scope      text not null,                              -- 'match:<match id>' or 'room:<room code>'
+  user_id    uuid not null references public.profiles(id) on delete cascade,
+  username   text not null,
+  body       text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists chat_messages_scope_idx on public.chat_messages (scope, id);
+create table if not exists public.match_signals (         -- WebRTC handshake messages for voice chat (never contain audio)
+  id         bigserial primary key,
+  match_id   uuid not null references public.matches(id) on delete cascade,
+  from_id    uuid not null references public.profiles(id) on delete cascade,
+  to_id      uuid not null references public.profiles(id) on delete cascade,
+  kind       text not null,
+  payload    jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists match_signals_to_idx on public.match_signals (match_id, to_id, id);
+
+create or replace function public._can_chat(p_scope text, p_user uuid) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select case
+    when p_scope like 'match:%' then exists (select 1 from match_members mm where mm.match_id::text = substr(p_scope, 7) and mm.user_id = p_user)
+    when p_scope like 'room:%'  then exists (select 1 from room_players rp where rp.room_code = substr(p_scope, 6) and rp.user_id = p_user)
+    else false end $$;
+
+create or replace function public.send_chat(p_scope text, p_body text) returns bigint
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); v_body text; v_id bigint; v_name text;
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  v_body := btrim(regexp_replace(coalesce(p_body, ''), '[\x00-\x1F\x7F]', '', 'g'));
+  if v_body = '' then raise exception 'Type a message first.'; end if;
+  if char_length(v_body) > 200 then raise exception 'Message is too long (200 characters max).'; end if;
+  if not _can_chat(p_scope, me) then raise exception 'You are not in that chat.'; end if;
+  if exists (select 1 from chat_messages where user_id = me and created_at > now() - interval '700 milliseconds')
+     or (select count(*) from chat_messages where user_id = me and created_at > now() - interval '1 minute') >= 30 then
+    raise exception 'Slow down a little.';
+  end if;
+  select username into v_name from profiles where id = me;
+  insert into chat_messages (scope, user_id, username, body) values (p_scope, me, v_name, v_body) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.get_chat(p_scope text, p_after bigint default 0) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if not _can_chat(p_scope, me) then raise exception 'You are not in that chat.'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'userId', user_id, 'username', username, 'body', body, 'at', created_at) order by id)
+                   from (select * from chat_messages where scope = p_scope and id > coalesce(p_after, 0) order by id desc limit 50) t), '[]'::jsonb);
+end $$;
+
+create or replace function public.send_signal(p_match uuid, p_to uuid, p_kind text, p_payload jsonb) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if p_kind not in ('hello', 'bye', 'offer', 'answer', 'ice') then raise exception 'Bad signal.'; end if;
+  if length(coalesce(p_payload, '{}'::jsonb)::text) > 20000 then raise exception 'Signal too large.'; end if;
+  if not exists (select 1 from matches where id = p_match and status = 'active' and me = any (member_ids) and p_to = any (member_ids)) or p_to = me then
+    raise exception 'Voice is only available between players of a running match.';
+  end if;
+  if (select count(*) from match_signals where match_id = p_match and from_id = me) >= 800 then raise exception 'Too many voice signals.'; end if;
+  insert into match_signals (match_id, from_id, to_id, kind, payload) values (p_match, me, p_to, p_kind, coalesce(p_payload, '{}'::jsonb));
+end $$;
+
+create or replace function public.get_signals(p_match uuid, p_after bigint default 0) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if not exists (select 1 from matches where id = p_match and me = any (member_ids)) then raise exception 'Match not found.'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'from', from_id, 'kind', kind, 'payload', payload) order by id)
+                   from (select * from match_signals where match_id = p_match and to_id = me and id > coalesce(p_after, 0) order by id limit 200) t), '[]'::jsonb);
+end $$;
+
 -- =====================================================================================
 -- SECURITY: the browser can only READ its own rows; all changes go through the functions above
 -- =====================================================================================
@@ -749,6 +833,8 @@ alter table public.room_players    enable row level security;
 alter table public.room_invites    enable row level security;
 alter table public.matches         enable row level security;
 alter table public.match_members   enable row level security;
+alter table public.chat_messages   enable row level security;
+alter table public.match_signals   enable row level security;   -- no policy: only the functions can touch it
 
 drop policy if exists p_profiles_self on public.profiles;
 create policy p_profiles_self on public.profiles for select to authenticated using (id = auth.uid());
@@ -766,12 +852,14 @@ drop policy if exists p_room_invites on public.room_invites;
 create policy p_room_invites on public.room_invites for select to authenticated using (to_id = auth.uid());
 drop policy if exists p_matches on public.matches;
 create policy p_matches on public.matches for select to authenticated using (auth.uid() = any (member_ids));
+drop policy if exists p_chat on public.chat_messages;
+create policy p_chat on public.chat_messages for select to authenticated using (public._can_chat(scope, auth.uid()));
 drop policy if exists p_match_members on public.match_members;
 create policy p_match_members on public.match_members for select to authenticated using (user_id = auth.uid());
 
 revoke all on all tables in schema public from anon, authenticated;
 grant select on public.profiles, public.friend_requests, public.friends, public.challenges, public.rooms,
-                public.room_players, public.room_invites, public.matches, public.match_members to authenticated;
+                public.room_players, public.room_invites, public.matches, public.match_members, public.chat_messages to authenticated;
 
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function public.username_available(text), public.leaderboard() to anon, authenticated;
@@ -781,10 +869,11 @@ grant execute on function
   public.remove_friend(uuid), public.create_room(), public.join_room(text), public.leave_room(), public.start_room(),
   public.invite_to_room(uuid), public.create_challenge(uuid, int), public.cancel_challenge(uuid),
   public.respond_challenge(uuid, boolean), public.game_roll(uuid), public.game_move(uuid, int),
-  public.game_forfeit(uuid), public.game_tick(uuid)
+  public.game_forfeit(uuid), public.game_tick(uuid),
+  public.send_chat(text, text), public.get_chat(text, bigint), public.send_signal(uuid, uuid, text, jsonb), public.get_signals(uuid, bigint)
   to authenticated;
 -- the policies call this helper, so the browser role needs to be allowed to run it
-grant execute on function public._is_room_member(text) to authenticated;
+grant execute on function public._is_room_member(text), public._can_chat(text, uuid) to authenticated;
 
 -- ------------------------------------------------------------------ profile pictures (Storage)
 insert into storage.buckets (id, name, public) values ('avatars', 'avatars', true) on conflict (id) do nothing;
@@ -803,7 +892,7 @@ do $$
 declare t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach t in array array['matches','challenges','friend_requests','friends','room_players','rooms','room_invites'] loop
+    foreach t in array array['matches','challenges','friend_requests','friends','room_players','rooms','room_invites','chat_messages'] loop
       begin
         execute format('alter publication supabase_realtime add table public.%I', t);
       exception when duplicate_object then null;
@@ -811,6 +900,146 @@ begin
     end loop;
   end if;
 end $$;
+
+-- =====================================================================================
+-- COIN SHOP (real money, manual approval)
+-- A player pays the real PKR price by JazzCash / Easypaisa / bank transfer, then sends the transaction ID
+-- from the app. An ADMIN approves the order (in the app: Shop > Admin) and the coins are added to the wallet.
+--
+-- Make yourself admin ONCE (SQL Editor), using your in-game username:
+--     insert into public.admins (user_id) select id from public.profiles where lower(username) = lower('YourName')
+--     on conflict do nothing;
+-- =====================================================================================
+create table if not exists public.admins (user_id uuid primary key references public.profiles(id) on delete cascade);
+
+create table if not exists public.coin_packs (
+  id         text primary key,
+  coins      integer not null check (coins > 0),
+  price_pkr  integer not null check (price_pkr > 0),
+  active     boolean not null default true
+);
+-- Keep these in step with COIN_PACKS in src/store.tsx (the server price is the one that counts).
+insert into public.coin_packs (id, coins, price_pkr) values
+  ('starter',   5000,    100),
+  ('regular',  12000,    200),
+  ('plus',     35000,    500),
+  ('pro',      80000,   1000),
+  ('mega',    200000,   2000),
+  ('legend',  550000,   5000)
+on conflict (id) do update set coins = excluded.coins, price_pkr = excluded.price_pkr;
+
+create table if not exists public.coin_orders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references public.profiles(id) on delete cascade,
+  pack_id     text not null references public.coin_packs(id),
+  coins       integer not null,
+  price_pkr   integer not null,
+  method      text not null check (method in ('jazzcash','easypaisa','bank')),
+  trx_id      text not null,
+  sender_phone text not null,
+  status      text not null default 'pending' check (status in ('pending','approved','rejected')),
+  created_at  timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by uuid
+);
+create unique index if not exists coin_orders_trx_key on public.coin_orders (method, upper(trx_id));
+create index if not exists coin_orders_user_idx on public.coin_orders (user_id, created_at desc);
+alter table public.admins      enable row level security;
+alter table public.coin_packs  enable row level security;
+alter table public.coin_orders enable row level security;   -- no policies: only the functions below can touch them
+
+create or replace function public._is_admin(p_user uuid) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from admins where user_id = p_user) $$;
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select _is_admin(auth.uid()) $$;
+
+create or replace function public.place_coin_order(p_pack text, p_method text, p_trx text, p_phone text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); pk coin_packs; trx text := upper(btrim(coalesce(p_trx, ''))); ph text := regexp_replace(coalesce(p_phone, ''), '[^0-9+]', '', 'g');
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  select * into pk from coin_packs where id = p_pack and active;
+  if not found then raise exception 'That coin pack does not exist.'; end if;
+  if p_method not in ('jazzcash','easypaisa','bank') then raise exception 'Choose how you paid.'; end if;
+  if trx !~ '^[A-Z0-9]{6,32}$' then raise exception 'Enter the transaction ID exactly as in your payment SMS (6-32 letters/numbers).'; end if;
+  if length(ph) < 10 or length(ph) > 15 then raise exception 'Enter the phone number you paid from.'; end if;
+  if (select count(*) from coin_orders where user_id = me and status = 'pending') >= 3 then
+    raise exception 'You already have 3 orders waiting for approval. Please wait for them to be checked.';
+  end if;
+  begin
+    insert into coin_orders (user_id, pack_id, coins, price_pkr, method, trx_id, sender_phone)
+    values (me, pk.id, pk.coins, pk.price_pkr, p_method, trx, ph);
+  exception when unique_violation then
+    raise exception 'That transaction ID was already submitted.';
+  end;
+  return 'Order sent. Your ' || pk.coins || ' coins will be added after the payment is checked (usually a few minutes).';
+end $$;
+
+create or replace function public.my_coin_orders() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'coins', coins, 'price', price_pkr, 'method', method,
+           'trx', trx_id, 'status', status, 'at', created_at) order by created_at desc), '[]'::jsonb)
+  from (select * from coin_orders where user_id = auth.uid() order by created_at desc limit 20) t $$;
+
+create or replace function public.admin_coin_orders() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  if not _is_admin(auth.uid()) then raise exception 'Admins only.'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', o.id, 'user', p.username, 'coins', o.coins, 'price', o.price_pkr,
+           'method', o.method, 'trx', o.trx_id, 'phone', o.sender_phone, 'status', o.status, 'at', o.created_at)
+           order by (o.status = 'pending') desc, o.created_at desc)
+         from (select * from coin_orders order by (status = 'pending') desc, created_at desc limit 60) o
+         join profiles p on p.id = o.user_id), '[]'::jsonb);
+end $$;
+
+create or replace function public.admin_review_order(p_order uuid, p_approve boolean) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); o coin_orders;
+begin
+  if not _is_admin(me) then raise exception 'Admins only.'; end if;
+  select * into o from coin_orders where id = p_order for update;
+  if not found then raise exception 'Order not found.'; end if;
+  if o.status <> 'pending' then raise exception 'This order was already checked.'; end if;
+  update coin_orders set status = case when p_approve then 'approved' else 'rejected' end, reviewed_at = now(), reviewed_by = me where id = o.id;
+  if p_approve then update profiles set coins = coins + o.coins where id = o.user_id; end if;
+  return case when p_approve then 'Approved: ' || o.coins || ' coins added.' else 'Order rejected.' end;
+end $$;
+
+-- spend coins on shop skins (a player can only ever lower their own balance here)
+create or replace function public.spend_coins(p_amount int) returns int
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); bal int;
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if p_amount is null or p_amount <= 0 or p_amount > 1000000 then raise exception 'Invalid amount.'; end if;
+  update profiles set coins = coins - p_amount where id = me and coins >= p_amount returning coins into bal;
+  if not found then raise exception 'Not enough coins.'; end if;
+  return bal;
+end $$;
+
+-- daily lucky wheel for signed-in players: the server picks the prize and pays coins into the wallet
+-- (prize order matches WHEEL_REWARDS in src/App.tsx: 0 = 250 coins, 1 = 25 gems, 2 = 1,000 coins, 3 = 100 XP)
+alter table public.profiles add column if not exists last_spin_at timestamptz;
+create or replace function public.spin_wheel() returns int
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); idx int := floor(random() * 4)::int;
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  update profiles
+     set last_spin_at = now(),
+         coins = coins + case idx when 0 then 250 when 2 then 1000 else 0 end
+   where id = me and (last_spin_at is null or last_spin_at < now() - interval '24 hours');
+  if not found then raise exception 'You already spun today. Come back later.'; end if;
+  return idx;
+end $$;
+
+revoke all on public.admins, public.coin_packs, public.coin_orders from anon, authenticated;
+revoke execute on function public._is_admin(uuid) from public, anon, authenticated;
+grant execute on function public.is_admin(), public.place_coin_order(text, text, text, text), public.my_coin_orders(),
+  public.admin_coin_orders(), public.admin_review_order(uuid, boolean), public.spend_coins(int), public.spin_wheel() to authenticated;
 
 -- make the new functions visible to the API right away
 notify pgrst, 'reload schema';

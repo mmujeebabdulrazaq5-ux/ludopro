@@ -75,6 +75,24 @@ Without the two variables the game still runs offline; only the Online screen sa
 
 ---
 
+## Coin shop (real rupees)
+Players buy coins in **Shop > Buy coins** (Rs 100 to Rs 5,000 packs). Payment is manual so it works in Pakistan without a card gateway:
+
+1. The player sends the pack price to your **JazzCash / Easypaisa / bank** account and types the **transaction ID** and the number they paid from.
+2. The order shows up for you under **Shop > Admin: coin orders**. Check the ID, amount and sender in your JazzCash/Easypaisa app, then tap **Approve**. The coins are added to the player's online wallet at once (or tap Reject).
+
+Setup:
+* Run the new `supabase/schema.sql` again (safe to re-run). It adds `coin_packs`, `coin_orders`, `admins` and the shop functions.
+* Make yourself admin once, in the SQL Editor (use your in-game username):
+  ```sql
+  insert into public.admins (user_id) select id from public.profiles where lower(username) = lower('YourName') on conflict do nothing;
+  ```
+* On Vercel add `VITE_PAY_NAME`, `VITE_PAY_JAZZCASH`, `VITE_PAY_EASYPAISA` (and optionally `VITE_PAY_BANK`), then redeploy.
+* Prices live in two places that must match: `COIN_PACKS` in `src/store.tsx` (what the player sees) and the `coin_packs` table in `supabase/schema.sql` (what the server records).
+* Automatic card payments need a payment-gateway merchant account (for example Safepay or PayFast). The same `coin_orders` table can be used for that later.
+
+One wallet: once you are signed in, the coins at the top of the screen, in the shop and in your profile are all the same online wallet. Skins and the daily wheel use it too.
+
 ## Chat and voice
 * **Text chat:** tap the blue chat button during an online match (or use "Room chat" in a room lobby). There are quick replies
   (GG, Nice move!, ...), a pop-up for new messages while the chat is closed, and **Mute <player>** to hide someone.
