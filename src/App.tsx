@@ -3,16 +3,19 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Trophy, ShoppingBag, Play, Users, Bot, Volume2, VolumeX, Gift,
   MessageSquare, FileText, LayoutGrid, Crown, SwatchBook, ArrowLeft,
-  Send, RotateCw, Pause, Globe, Flag, Camera, Trash2, Mic, MicOff
+  Send, RotateCw, Pause, Globe, Flag, Camera, Trash2, Mic, MicOff, Plus, Lock, Check
 } from 'lucide-react';
 import {
-  BOARD_SIZE, FINISH, SAFE_INDICES, MAIN_CIRCUIT, COLOR_THEMES, DEFAULT_RULES, initialGame,
+  BOARD_SIZE, FINISH, COLOR_THEMES, DEFAULT_RULES, initialGame,
   cap, seatsFor, tokenCenter, autoPick, gameReducer, LudoAIEngine
 } from './shared/ludo_engine';
 import type {
-  Color, PlayerKind, Difficulty, Screen, Pieces, Point, HouseRules, Theme
+  Color, PlayerKind, Difficulty, Screen, Pieces, Point, HouseRules
 } from './shared/ludo_engine';
-import { Avatar, OnlineHub, OnlineOverlays, fetchLeaderboard, fileToAvatar, useOnlineClient } from './ludo_online';
+import { Avatar, OnlineHub, OnlineOverlays, fetchLeaderboard, fileToAvatar, useOnlineClient, supabase } from './ludo_online';
+import { Dice3D } from './dice3d';
+import { LOGICAL, getStaticBoard, drawToken, paletteOf } from './board_art';
+import { CoinStore } from './store';
 import { Playback } from './online_playback';
 import { ChatBody, ChatSheet, useChat } from './online_chat';
 import { useVoice } from './online_voice';
@@ -95,8 +98,6 @@ const soundFX = new SoundEngine();
    Logical drawing space is 600x600; the canvas backing store is scaled by
    devicePixelRatio so it stays sharp on phones/retina screens.
 ============================================================================ */
-const LOGICAL = 600;
-
 interface BoardProps {
   pieces: Pieces;
   players: Color[];
@@ -105,158 +106,6 @@ interface BoardProps {
   onSelectPiece: (idx: number) => void;
   boardSkin: string;
   tokenSkin: string;
-}
-
-function drawStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, outer: number, inner: number, fill: string) {
-  let rot = (Math.PI / 2) * 3;
-  const step = Math.PI / 5;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - outer);
-  for (let i = 0; i < 5; i++) {
-    ctx.lineTo(cx + Math.cos(rot) * outer, cy + Math.sin(rot) * outer);
-    rot += step;
-    ctx.lineTo(cx + Math.cos(rot) * inner, cy + Math.sin(rot) * inner);
-    rot += step;
-  }
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
-  ctx.stroke();
-}
-
-function drawBoard(ctx: CanvasRenderingContext2D, skin: string) {
-  const C = LOGICAL / BOARD_SIZE;
-  const cyber = skin === 'cyberpunk';
-
-  ctx.clearRect(0, 0, LOGICAL, LOGICAL);
-  ctx.fillStyle = cyber ? '#090D16' : '#0F172A';
-  ctx.fillRect(0, 0, LOGICAL, LOGICAL);
-
-  // Bases: coloured square, light inner yard, four token circles centred on BASE_SPAWNS
-  const drawBase = (gx: number, gy: number, theme: Theme) => {
-    ctx.fillStyle = theme.primary;
-    ctx.fillRect(gx * C, gy * C, 6 * C, 6 * C);
-    ctx.fillStyle = cyber ? '#0B1220' : '#F8FAFC';
-    ctx.fillRect((gx + 1) * C, (gy + 1) * C, 4 * C, 4 * C);
-    [[2, 2], [4, 2], [2, 4], [4, 4]].forEach(([ox, oy]) => {
-      ctx.beginPath();
-      ctx.arc((gx + ox) * C, (gy + oy) * C, 0.62 * C, 0, Math.PI * 2);
-      ctx.fillStyle = theme.light;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-      ctx.stroke();
-    });
-  };
-  drawBase(0, 0, COLOR_THEMES.red);
-  drawBase(9, 0, COLOR_THEMES.green);
-  drawBase(9, 9, COLOR_THEMES.yellow);
-  drawBase(0, 9, COLOR_THEMES.blue);
-
-  // Track + home columns
-  for (let r = 0; r < BOARD_SIZE; r++) {
-    for (let c = 0; c < BOARD_SIZE; c++) {
-      const inBase = (r < 6 && c < 6) || (r < 6 && c > 8) || (r > 8 && c < 6) || (r > 8 && c > 8);
-      const inCentre = r >= 6 && r <= 8 && c >= 6 && c <= 8;
-      if (inBase || inCentre) continue;
-
-      let fill = cyber ? '#111B2E' : '#1E293B';
-      if (r === 7 && c > 0 && c < 6) fill = COLOR_THEMES.red.primary;
-      else if (c === 7 && r > 0 && r < 6) fill = COLOR_THEMES.green.primary;
-      else if (r === 7 && c > 8 && c < 14) fill = COLOR_THEMES.yellow.primary;
-      else if (c === 7 && r > 8 && r < 14) fill = COLOR_THEMES.blue.primary;
-
-      // Start cells
-      if (r === 6 && c === 1) fill = COLOR_THEMES.red.primary;
-      if (r === 1 && c === 8) fill = COLOR_THEMES.green.primary;
-      if (r === 8 && c === 13) fill = COLOR_THEMES.yellow.primary;
-      if (r === 13 && c === 6) fill = COLOR_THEMES.blue.primary;
-
-      ctx.fillStyle = fill;
-      ctx.fillRect(c * C + 1, r * C + 1, C - 2, C - 2);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = cyber ? 'rgba(34, 211, 238, 0.35)' : 'rgba(255, 255, 255, 0.08)';
-      ctx.strokeRect(c * C + 1, r * C + 1, C - 2, C - 2);
-    }
-  }
-
-  // Safe-cell stars (white on coloured start cells, gold elsewhere)
-  SAFE_INDICES.forEach(idx => {
-    const p = MAIN_CIRCUIT[idx];
-    const isStart = idx % 13 === 0;
-    drawStar(ctx, (p.x + 0.5) * C, (p.y + 0.5) * C, C * 0.3, C * 0.13, isStart ? '#FFFFFF' : '#FACC15');
-  });
-
-  // Centre triangles
-  const mid = 7.5 * C;
-  const tri = (ax: number, ay: number, bx: number, by: number, color: string) => {
-    ctx.beginPath();
-    ctx.moveTo(ax * C, ay * C);
-    ctx.lineTo(bx * C, by * C);
-    ctx.lineTo(mid, mid);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
-    ctx.stroke();
-  };
-  tri(6, 6, 6, 9, COLOR_THEMES.red.primary);
-  tri(6, 6, 9, 6, COLOR_THEMES.green.primary);
-  tri(9, 6, 9, 9, COLOR_THEMES.yellow.primary);
-  tri(6, 9, 9, 9, COLOR_THEMES.blue.primary);
-}
-
-function drawToken(
-  ctx: CanvasRenderingContext2D, px: number, py: number, r: number,
-  color: Color, skin: string, movable: boolean, now: number
-) {
-  // soft shadow
-  ctx.beginPath();
-  ctx.ellipse(px, py + r * 0.55, r * 0.9, r * 0.38, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  ctx.fill();
-
-  if (movable) {
-    const pulse = 5 + Math.sin(now / 180) * 2.5;
-    ctx.beginPath();
-    ctx.arc(px, py, r + pulse, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.stroke();
-  }
-
-  const theme = COLOR_THEMES[color];
-  const gold = skin === 'gold';
-  const grad = ctx.createRadialGradient(px - r * 0.3, py - r * 0.3, r * 0.1, px, py, r);
-  grad.addColorStop(0, gold ? '#FDE68A' : theme.light);
-  grad.addColorStop(0.45, gold ? '#F59E0B' : theme.primary);
-  grad.addColorStop(1, gold ? '#B45309' : theme.secondary);
-
-  ctx.beginPath();
-  ctx.arc(px, py, r, 0, Math.PI * 2);
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.lineWidth = Math.max(2, r * 0.14);
-  ctx.strokeStyle = gold ? '#FACC15' : '#FFFFFF';
-  ctx.stroke();
-
-  if (gold) {
-    // inner colour dot so the owner is still readable
-    ctx.beginPath();
-    ctx.arc(px, py, r * 0.38, 0, Math.PI * 2);
-    ctx.fillStyle = theme.primary;
-    ctx.fill();
-  }
-
-  ctx.beginPath();
-  ctx.arc(px - r * 0.28, py - r * 0.28, r * 0.24, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-  ctx.fill();
 }
 
 interface TokenItem {
@@ -357,7 +206,7 @@ const LudoCanvasBoard: React.FC<BoardProps> = props => {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawBoard(ctx, propsRef.current.boardSkin);
+      ctx.drawImage(getStaticBoard(propsRef.current.boardSkin, dpr), 0, 0, LOGICAL, LOGICAL);
       drawTokens(ctx, propsRef.current, displayRef.current, dt, now);
       raf = requestAnimationFrame(frame);
     };
@@ -391,91 +240,20 @@ const LudoCanvasBoard: React.FC<BoardProps> = props => {
   };
 
   return (
-    <div className="relative w-full aspect-square mx-auto rounded-3xl overflow-hidden shadow-2xl border-4 border-slate-700/50 bg-slate-900">
-      <canvas
-        ref={canvasRef}
-        onClick={handleCanvasClick}
-        role="img"
-        aria-label="Ludo board"
-        className={`w-full h-full touch-manipulation ${props.movable.length ? 'cursor-pointer' : 'cursor-default'}`}
-      />
-    </div>
-  );
-};
-
-/* ============================================================================
-   DICE
-============================================================================ */
-const DICE_DOTS: Record<number, [number, number][]> = {
-  1: [[50, 50]],
-  2: [[25, 25], [75, 75]],
-  3: [[25, 25], [50, 50], [75, 75]],
-  4: [[25, 25], [75, 25], [25, 75], [75, 75]],
-  5: [[25, 25], [75, 25], [50, 50], [25, 75], [75, 75]],
-  6: [[25, 25], [75, 25], [25, 50], [75, 50], [25, 75], [75, 75]]
-};
-
-interface DiceProps {
-  value: number;
-  rolling: boolean;
-  color: Color;
-  size?: number;
-  interactive: boolean;
-  idleLabel?: string;
-  skin?: string;
-  onRoll: () => void;
-}
-
-const Dice3D: React.FC<DiceProps> = ({ value, rolling, color, size = 56, interactive, idleLabel = 'ROLL', skin = 'classic', onRoll }) => {
-  const [face, setFace] = useState(1);
-  useEffect(() => {
-    if (!rolling) return;
-    const id = setInterval(() => setFace(1 + Math.floor(Math.random() * 6)), 80);
-    return () => clearInterval(id);
-  }, [rolling]);
-
-  const theme = COLOR_THEMES[color];
-  const shown = rolling ? face : value;
-  const neon = skin === 'neon';
-  const pip = Math.round(size * 0.17);
-
-  return (
-    <motion.button
-      type="button"
-      whileHover={{ scale: interactive ? 1.08 : 1 }}
-      whileTap={{ scale: interactive ? 0.92 : 1 }}
-      animate={rolling ? { rotate: [0, 90, 180, 270, 360], scale: [1, 1.15, 0.95, 1.1, 1] } : { rotate: 0, scale: 1 }}
-      transition={rolling ? { duration: 0.5, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.2 }}
-      onClick={() => { if (interactive) onRoll(); }}
-      disabled={!interactive}
-      aria-label={interactive ? 'Roll the dice' : `Dice shows ${value || 'nothing yet'}`}
-      className={`relative shrink-0 rounded-2xl flex items-center justify-center border-2 border-white/80 ${interactive ? 'cursor-pointer' : 'cursor-default'}`}
-      style={{
-        width: size,
-        height: size,
-        padding: Math.round(size * 0.1),
-        background: `linear-gradient(135deg, ${theme.primary}, ${theme.secondary})`,
-        boxShadow: interactive
-          ? `0 0 0 3px ${theme.light}88, 0 8px 22px ${theme.primary}99`
-          : neon ? `0 0 16px ${theme.light}aa` : `0 6px 14px ${theme.primary}55`
-      }}
+    <div
+      className="relative w-full aspect-square mx-auto rounded-[1.75rem] p-1.5 sm:p-2.5 shadow-2xl shadow-black/60"
+      style={{ background: paletteOf(props.boardSkin).frame }}
     >
-      <div className="relative w-full h-full bg-white rounded-xl shadow-inner">
-        {shown > 0 ? (
-          DICE_DOTS[shown].map(([x, y], i) => (
-            <span
-              key={i}
-              className="absolute rounded-full -translate-x-1/2 -translate-y-1/2"
-              style={{ left: `${x}%`, top: `${y}%`, width: pip, height: pip, backgroundColor: theme.secondary }}
-            />
-          ))
-        ) : (
-          <span className="absolute inset-0 flex items-center justify-center text-[10px] font-black tracking-wider text-slate-500">
-            {idleLabel}
-          </span>
-        )}
+      <div className="w-full h-full rounded-2xl overflow-hidden ring-1 ring-black/40">
+        <canvas
+          ref={canvasRef}
+          onClick={handleCanvasClick}
+          role="img"
+          aria-label="Ludo board"
+          className={`w-full h-full touch-manipulation ${props.movable.length ? 'cursor-pointer' : 'cursor-default'}`}
+        />
       </div>
-    </motion.button>
+    </div>
   );
 };
 
@@ -486,6 +264,7 @@ interface CornerProps {
   avatar?: React.ReactNode;
   color: Color;
   side: 'left' | 'right';
+  variant: 'row' | 'card';
   present: boolean;
   active: boolean;
   name: string;
@@ -493,28 +272,60 @@ interface CornerProps {
   dice: React.ReactNode;
 }
 
-const PlayerCorner: React.FC<CornerProps> = ({ color, side, present, active, name, home, dice, avatar }) => {
+const PlayerCorner: React.FC<CornerProps> = ({ color, side, variant, present, active, name, home, dice, avatar }) => {
   const theme = COLOR_THEMES[color];
+  const card = variant === 'card';
   if (!present) {
     return (
-      <div className="rounded-2xl border border-dashed border-slate-800 min-h-[84px] flex items-center justify-center text-[11px] font-bold text-slate-600">
+      <div className={`rounded-2xl border border-dashed border-slate-800 flex items-center justify-center text-[11px] font-bold text-slate-600 ${card ? 'min-h-[200px]' : 'min-h-[84px]'}`}>
         Empty seat
       </div>
     );
   }
+  const frame = {
+    borderColor: active ? theme.primary : '#1E293B',
+    background: active ? `linear-gradient(160deg, ${theme.primary}33, #0F172A 70%)` : '#0F172A',
+    boxShadow: active ? `0 0 0 1px ${theme.primary}66, 0 10px 30px ${theme.primary}40` : 'none'
+  };
+  const homePips = (
+    <div className={`flex gap-1 ${card ? 'justify-center' : side === 'right' ? 'justify-end' : ''}`} aria-label={`${home} of 4 home`}>
+      {[0, 1, 2, 3].map(i => (
+        <span key={i} className="w-2.5 h-2.5 rounded-full border" style={{ borderColor: theme.primary, background: i < home ? theme.primary : 'transparent' }} />
+      ))}
+    </div>
+  );
+
+  if (card) {
+    return (
+      <div className="rounded-3xl border p-4 flex flex-col items-center gap-3 transition-colors" style={frame}>
+        <div className="w-full flex items-center gap-2 min-w-0">
+          <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: theme.primary, boxShadow: `0 0 10px ${theme.primary}` }} />
+          <span className="text-sm font-black capitalize" style={{ color: theme.light }}>{color}</span>
+          <span className="ml-auto">{avatar}</span>
+        </div>
+        <p className="w-full text-xs text-slate-300 font-semibold truncate -mt-1">{name}</p>
+        <div className="h-[104px] w-full flex items-center justify-center">
+          {dice ?? <div className="w-20 h-20 rounded-2xl border border-dashed border-slate-700/80 flex items-center justify-center text-[10px] font-bold text-slate-600">WAITING</div>}
+        </div>
+        <div className="w-full flex items-center justify-between">
+          {homePips}
+          <span className={`text-[10px] font-black uppercase tracking-wider ${active ? '' : 'text-slate-600'}`} style={active ? { color: theme.light } : undefined}>
+            {active ? 'Your turn' : `${home}/4 home`}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`rounded-2xl border p-2.5 flex items-center gap-3 min-h-[84px] transition-colors ${side === 'right' ? 'flex-row-reverse text-right' : ''}`}
-      style={{
-        borderColor: active ? theme.primary : '#1E293B',
-        background: active ? `${theme.primary}1F` : '#0F172A',
-        boxShadow: active ? `0 0 0 1px ${theme.primary}66, 0 8px 24px ${theme.primary}33` : 'none'
-      }}
+      className={`rounded-2xl border p-2.5 flex items-center gap-3 min-h-[88px] transition-colors ${side === 'right' ? 'flex-row-reverse text-right' : ''}`}
+      style={frame}
     >
-      <div className="shrink-0 w-14 h-14 flex items-center justify-center">
-        {dice ?? <div className="w-11 h-11 rounded-xl border border-dashed border-slate-700" />}
+      <div className="shrink-0 w-[68px] h-[68px] flex items-center justify-center">
+        {dice ?? <div className="w-12 h-12 rounded-xl border border-dashed border-slate-700" />}
       </div>
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1 space-y-1">
         <div className={`flex items-center gap-1.5 ${side === 'right' ? 'justify-end' : ''}`}>
           <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: theme.primary }} />
           <span className="text-xs font-black capitalize truncate">{color}</span>
@@ -523,7 +334,7 @@ const PlayerCorner: React.FC<CornerProps> = ({ color, side, present, active, nam
           {avatar}
           <p className="text-[11px] text-slate-400 truncate">{name}</p>
         </div>
-        <p className="text-[11px] font-bold" style={{ color: theme.light }}>{home}/4 home</p>
+        {homePips}
       </div>
     </div>
   );
@@ -587,11 +398,48 @@ interface ShopItem { id: string; slot: 'dice' | 'tokens' | 'board'; skin: string
 const SHOP_ITEMS: ShopItem[] = [
   { id: 'dice-classic', slot: 'dice', skin: 'classic', title: 'Classic Dice', price: 0, currency: 'coins' },
   { id: 'dice-neon', slot: 'dice', skin: 'neon', title: 'Neon Cyber Dice', price: 2000, currency: 'coins' },
-  { id: 'tokens-classic', slot: 'tokens', skin: 'classic', title: 'Classic Tokens', price: 0, currency: 'coins' },
-  { id: 'tokens-gold', slot: 'tokens', skin: 'gold', title: 'Royal Gold Tokens', price: 150, currency: 'gems' },
+  { id: 'dice-gold', slot: 'dice', skin: 'gold', title: 'Golden Dice', price: 3500, currency: 'coins' },
+  { id: 'tokens-classic', slot: 'tokens', skin: 'classic', title: 'Classic Pawns', price: 0, currency: 'coins' },
+  { id: 'tokens-gold', slot: 'tokens', skin: 'gold', title: 'Royal Gold Pawns', price: 150, currency: 'gems' },
+  { id: 'tokens-neon', slot: 'tokens', skin: 'neon', title: 'Neon Glow Pawns', price: 2500, currency: 'coins' },
   { id: 'board-classic', slot: 'board', skin: 'classic', title: 'Classic Board', price: 0, currency: 'coins' },
+  { id: 'board-wood', slot: 'board', skin: 'wood', title: 'Royal Wood Board', price: 3000, currency: 'coins' },
   { id: 'board-cyberpunk', slot: 'board', skin: 'cyberpunk', title: 'Cyberpunk 2099 Board', price: 5000, currency: 'coins' }
 ];
+
+/** Small live preview of a skin for the shop cards. */
+const SkinPreview: React.FC<{ item: ShopItem }> = ({ item }) => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || item.slot === 'dice') return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = 160 * dpr; c.height = 160 * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, 160, 160);
+    if (item.slot === 'board') {
+      ctx.drawImage(getStaticBoard(item.skin, dpr), 0, 0, 160, 160);
+    } else {
+      const cols: Color[] = ['red', 'green', 'yellow', 'blue'];
+      cols.forEach((col, i) => drawToken(ctx, 46 + (i % 2) * 68, 52 + Math.floor(i / 2) * 60, 24, col, item.skin, false, 0));
+    }
+  }, [item.slot, item.skin]);
+
+  if (item.slot === 'dice') {
+    return (
+      <div className="h-32 flex items-center justify-center gap-1">
+        <Dice3D value={5} rolling={false} color="red" size={84} interactive={false} skin={item.skin} onRoll={() => undefined} />
+      </div>
+    );
+  }
+  return (
+    <div className="h-32 flex items-center justify-center">
+      <canvas ref={ref} className={`h-28 w-28 ${item.slot === 'board' ? 'rounded-xl shadow-lg ring-2 ring-white/10' : ''}`} />
+    </div>
+  );
+};
 
 interface WheelReward { type: 'coins' | 'gems' | 'xp'; amount: number; label: string }
 const WHEEL_REWARDS: WheelReward[] = [
@@ -603,6 +451,8 @@ const WHEEL_REWARDS: WheelReward[] = [
 const WHEEL_COLORS = ['#3B82F6', '#6366F1', '#A855F7', '#06B6D4'];
 const SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const BOARD_WIDTH = 'min(100%, clamp(300px, calc(100svh - 380px), 540px))';
+// desktop: as big as the screen allows, leaving room for the two player columns
+const DESKTOP_BOARD_WIDTH = 'clamp(380px, min(calc(100svh - 250px), calc(100vw - 640px)), 760px)';
 
 /* ============================================================================
    APP
@@ -619,6 +469,13 @@ export default function App() {
   const [confirmForfeit, setConfirmForfeit] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [customRules, setCustomRules] = useState<HouseRules>(DEFAULT_RULES);
+  const [viewportW, setViewportW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const desktop = viewportW >= 1024;
 
   // The running match
   const [game, dispatch] = useReducer(gameReducer, initialGame);
@@ -664,6 +521,7 @@ export default function App() {
   const fast = game.rules.fastMode;
   const account = online.social?.me ?? null;            // signed-in online account (name + picture come from here)
   const displayName = account?.username ?? userProfile.username;
+  const coinBalance = account ? account.coins : userProfile.coins; // ONE wallet everywhere: the online one once you are signed in
 
   // online chat (text) + voice, for the running match and for the room lobby
   const matchChat = useChat(online.match ? `match:${online.match.id}` : null, account?.id ?? null, {
@@ -840,25 +698,32 @@ export default function App() {
     rewardedMatch.current = game.matchId;
     if (game.mode !== 'AI') return; // local = no rewards, online = server wallet
     if (game.kinds[game.winner] === 'human') {
-      setUserProfile(p => ({ ...p, coins: p.coins + 500, xp: p.xp + 150, wins: p.wins + 1 }));
+      setUserProfile(p => ({ ...p, coins: account ? p.coins : p.coins + 500, xp: p.xp + 150, wins: p.wins + 1 }));
     } else {
       setUserProfile(p => ({ ...p, losses: p.losses + 1 }));
     }
   }, [game.winner, game.matchId, game.mode, game.kinds]);
 
   /* ---------- shop ---------- */
-  const handleShopAction = (item: ShopItem) => {
+  const handleShopAction = async (item: ShopItem) => {
     const owned = userProfile.owned.includes(item.id);
-    if (!owned) {
-      const balance = item.currency === 'coins' ? userProfile.coins : userProfile.gems;
-      if (balance < item.price) {
-        setShopMessage(`Not enough ${item.currency} for ${item.title}.`);
+    if (!owned && item.price > 0) {
+      if (item.currency === 'coins') {
+        if (coinBalance < item.price) { setShopMessage(`Not enough coins for ${item.title}. Tap "Buy coins" above to top up.`); return; }
+        if (account && supabase) {
+          const { error } = await supabase.rpc('spend_coins', { p_amount: item.price });
+          if (error) { setShopMessage(error.message); void online.refreshNow(); return; }
+          void online.refreshNow();
+        }
+      } else if (userProfile.gems < item.price) {
+        setShopMessage(`Not enough gems for ${item.title}.`);
         return;
       }
     }
+    const takeLocalCoins = !owned && item.currency === 'coins' && !account;
     setUserProfile(p => ({
       ...p,
-      coins: !owned && item.currency === 'coins' ? p.coins - item.price : p.coins,
+      coins: takeLocalCoins ? p.coins - item.price : p.coins,
       gems: !owned && item.currency === 'gems' ? p.gems - item.price : p.gems,
       owned: owned ? p.owned : [...p.owned, item.id],
       equippedDice: item.slot === 'dice' ? item.skin : p.equippedDice,
@@ -879,9 +744,19 @@ export default function App() {
   const spinReady = remainingMs === 0;
   const remainingText = `${Math.floor(remainingMs / 3600000)}h ${Math.floor((remainingMs % 3600000) / 60000)}m`;
 
-  const handleSpinWheel = () => {
+  const handleSpinWheel = async () => {
     if (spinningWheel || !spinReady) return;
-    const winIdx = Math.floor(Math.random() * WHEEL_REWARDS.length);
+    let winIdx = Math.floor(Math.random() * WHEEL_REWARDS.length);
+    if (account && supabase) {
+      // signed in: the server picks the prize and pays the coins into the online wallet
+      const { data, error } = await supabase.rpc('spin_wheel');
+      if (error) {
+        online.notify(error.message, 'bad');
+        if (/already spun/i.test(error.message)) setUserProfile(p => ({ ...p, lastSpinAt: Date.now() }));
+        return;
+      }
+      winIdx = Number(data) % WHEEL_REWARDS.length;
+    }
     const win = WHEEL_REWARDS[winIdx];
     const seg = 360 / WHEEL_REWARDS.length;
     const targetAngle = (360 - (winIdx * seg + seg / 2)) % 360; // bring the winning segment under the pointer
@@ -897,9 +772,10 @@ export default function App() {
       setSpinningWheel(false);
       setWheelReward(win);
       soundFX.playWin();
+      if (account) void online.refreshNow();
       setUserProfile(p => ({
         ...p,
-        coins: win.type === 'coins' ? p.coins + win.amount : p.coins,
+        coins: win.type === 'coins' && !account ? p.coins + win.amount : p.coins,
         gems: win.type === 'gems' ? p.gems + win.amount : p.gems,
         xp: win.type === 'xp' ? p.xp + win.amount : p.xp,
         lastSpinAt: Date.now()
@@ -944,7 +820,7 @@ export default function App() {
 
   const humanMovable = !livePaused && game.phase === 'SELECT' && canAct ? game.validMoves : [];
 
-  const renderCorner = (color: Color, side: 'left' | 'right') => {
+  const renderCorner = (color: Color, side: 'left' | 'right', variant: 'row' | 'card' = 'row') => {
     const present = game.players.includes(color);
     const active = present && game.phase !== 'OVER' && currentColor === color;
     return (
@@ -952,12 +828,13 @@ export default function App() {
         key={color}
         color={color}
         side={side}
+        variant={variant}
         present={present}
         active={active}
         name={seatName(color)}
         avatar={(() => {
           const mp = online.match?.players.find(x => x.color === color);
-          return mp ? <Avatar id={mp.id} name={mp.username} av={mp.av} size={20} className={`!rounded-md ${voice.speaking[mp.id] ? 'ring-2 ring-emerald-400' : ''}`} /> : undefined;
+          return mp ? <Avatar id={mp.id} name={mp.username} av={mp.av} size={variant === 'card' ? 28 : 20} className={`!rounded-md ${voice.speaking[mp.id] ? 'ring-2 ring-emerald-400' : ''}`} /> : undefined;
         })()}
         home={homeCount(color)}
         dice={
@@ -966,7 +843,7 @@ export default function App() {
               value={game.dice}
               rolling={game.phase === 'ROLLING'}
               color={color}
-              size={56}
+              size={variant === 'card' ? 96 : 64}
               interactive={!livePaused && game.phase === 'ROLL' && canAct}
               idleLabel={canAct ? 'ROLL' : '…'}
               skin={userProfile.equippedDice}
@@ -1009,6 +886,112 @@ export default function App() {
     return () => { cancelled = true; };
   }, [currentScreen]);
 
+  const statusBar = (
+              <div className="w-full flex items-center justify-between bg-slate-900 px-4 py-2.5 rounded-2xl border border-slate-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: COLOR_THEMES[currentColor].primary }} />
+                  <span className="font-bold text-xs sm:text-sm truncate" style={{ color: COLOR_THEMES[currentColor].light }}>
+                    {statusText}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs font-bold text-slate-400">{showTimer ? 'Time' : inOnline ? '' : 'Bot'}</span>
+                  <span className="font-mono font-black text-sm text-amber-400 w-8 text-right">
+                    {showTimer ? `${inOnline ? online.turnSecondsLeft : game.timer}s` : '···'}
+                  </span>
+                  {!game.winner && (inOnline ? (
+                    <>
+                      <button
+                        onClick={() => { if (!voice.joined) void voice.join(); else voice.toggleMute(); }}
+                        aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute microphone' : 'Mute microphone'}
+                        className={`ml-1 w-10 h-10 -my-1 rounded-xl flex items-center justify-center transition ${!voice.joined ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : voice.muted ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}
+                      >
+                        {voice.joined && voice.muted ? <MicOff size={18} /> : <Mic size={18} />}
+                      </button>
+                      <button
+                        onClick={() => setConfirmForfeit(true)}
+                        aria-label="Forfeit match"
+                        className="w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-rose-600/60 text-slate-200 flex items-center justify-center transition"
+                      >
+                        <Flag size={18} />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => setPaused(true)}
+                      aria-label="Pause game"
+                      className="ml-1 w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition"
+                    >
+                      <Pause size={18} fill="currentColor" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+  );
+  const logCard = (
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                <h4 className="text-xs font-bold text-slate-400 tracking-wider">Match log</h4>
+                <ul className="space-y-1.5 text-xs text-slate-300 min-h-[72px]">
+                  {game.log.slice(0, 5).map((line, i) => (
+                    <li key={`${game.log.length}-${i}`} className={i === 0 ? 'font-bold text-white' : 'text-slate-400'}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+  );
+  const sideCard = (
+    <>
+              {inOnline && online.match ? (
+                <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                  <h4 className="text-xs font-bold text-slate-400 tracking-wider">Online match</h4>
+                  {online.match.bet > 0 ? (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-400">Bet each: <b className="text-amber-400">{online.match.bet.toLocaleString()}</b></span>
+                      <span className="text-slate-400">Pot: <b className="text-emerald-400">{(online.match.bet * online.match.players.length).toLocaleString()}</b></span>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400">Friendly room match: no coins at stake.</p>
+                  )}
+                  <ul className="space-y-1.5">
+                    {online.match.players.map(pl => (
+                      <li key={pl.username} className="flex items-center gap-2 text-xs">
+                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLOR_THEMES[pl.color].primary }} />
+                        <span className="font-bold truncate">{pl.username}</span>
+                        <span className="text-slate-500 ml-auto">{homeCount(pl.color)}/4 home</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-slate-500">If you leave or disconnect for 45 s the match counts as a forfeit.</p>
+                </div>
+              ) : (
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                <h4 className="text-xs font-bold text-slate-400 tracking-wider flex items-center gap-2">
+                  <MessageSquare size={14} /> In-Game Chat
+                </h4>
+                <div ref={chatBoxRef} className="h-28 overflow-y-auto space-y-2 pr-1 text-xs font-medium text-slate-300">
+                  {chatMessages.map((msg, idx) => (
+                    <div key={idx} className="bg-slate-950 p-2 rounded-lg border border-slate-800/80">
+                      <span className="font-bold text-blue-400">{msg.sender}:</span> {msg.text}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Send message..."
+                    value={chatInput}
+                    onChange={e => setChatInput(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') sendChat(); }}
+                    className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                  />
+                  <button onClick={sendChat} aria-label="Send message" className="px-3 rounded-xl bg-blue-600 hover:bg-blue-500 transition">
+                    <Send size={14} />
+                  </button>
+                </div>
+              </div>
+              )}
+    </>
+  );
+
   const progressPct = ((userProfile.xp % XP_PER_LEVEL) / XP_PER_LEVEL) * 100;
 
   return (
@@ -1031,13 +1014,18 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div className="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-full border border-slate-700">
+          <button
+            onClick={() => setCurrentScreen('SHOP')}
+            aria-label="Open the coin shop"
+            className="flex items-center gap-1.5 bg-slate-800/80 pl-2.5 pr-1 py-1 rounded-full border border-slate-700 hover:border-amber-400/60 transition"
+          >
             <CoinsIcon />
             <span className="text-xs font-bold text-amber-400">
-              <span className="sm:hidden">{compactNumber(userProfile.coins)}</span>
-              <span className="hidden sm:inline">{userProfile.coins.toLocaleString()}</span>
+              <span className="sm:hidden">{compactNumber(coinBalance)}</span>
+              <span className="hidden sm:inline">{coinBalance.toLocaleString()}</span>
             </span>
-          </div>
+            <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center"><Plus size={13} strokeWidth={3} /></span>
+          </button>
           <div className="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-full border border-slate-700">
             <GemIcon />
             <span className="text-xs font-bold text-cyan-400">{userProfile.gems}</span>
@@ -1300,57 +1288,19 @@ export default function App() {
 
         {/* ---------------- SCREEN 3: ACTIVE GAMEPLAY BOARD ---------------- */}
         {currentScreen === 'GAME' && (
-          <div className="w-full max-w-5xl flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6 py-2">
+          <div className="w-full max-w-[1400px] py-2">
 
-            {/* Board column: each colour's panel (and the dice) sits at that colour's corner */}
-            <div className="flex flex-col gap-3" style={{ width: BOARD_WIDTH }}>
-              <div className="w-full flex items-center justify-between bg-slate-900 px-4 py-2.5 rounded-2xl border border-slate-800">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: COLOR_THEMES[currentColor].primary }} />
-                  <span className="font-bold text-xs sm:text-sm truncate" style={{ color: COLOR_THEMES[currentColor].light }}>
-                    {statusText}
-                  </span>
+            {desktop ? (
+              /* Desktop: dice and players sit on both sides of a big board */
+              <div className="w-full flex items-stretch justify-center gap-5">
+                <div className="w-[250px] shrink-0 flex flex-col justify-between gap-4">
+                  {renderCorner('red', 'left', 'card')}
+                  {logCard}
+                  {renderCorner('blue', 'left', 'card')}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-xs font-bold text-slate-400">{showTimer ? 'Time' : inOnline ? '' : 'Bot'}</span>
-                  <span className="font-mono font-black text-sm text-amber-400 w-8 text-right">
-                    {showTimer ? `${inOnline ? online.turnSecondsLeft : game.timer}s` : '···'}
-                  </span>
-                  {!game.winner && (inOnline ? (
-                    <>
-                      <button
-                        onClick={() => { if (!voice.joined) void voice.join(); else voice.toggleMute(); }}
-                        aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute microphone' : 'Mute microphone'}
-                        className={`ml-1 w-10 h-10 -my-1 rounded-xl flex items-center justify-center transition ${!voice.joined ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : voice.muted ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}
-                      >
-                        {voice.joined && voice.muted ? <MicOff size={18} /> : <Mic size={18} />}
-                      </button>
-                      <button
-                        onClick={() => setConfirmForfeit(true)}
-                        aria-label="Forfeit match"
-                        className="w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-rose-600/60 text-slate-200 flex items-center justify-center transition"
-                      >
-                        <Flag size={18} />
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      onClick={() => setPaused(true)}
-                      aria-label="Pause game"
-                      className="ml-1 w-10 h-10 -my-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition"
-                    >
-                      <Pause size={18} fill="currentColor" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                {renderCorner('red', 'left')}
-                {renderCorner('green', 'right')}
-              </div>
-
-              <LudoCanvasBoard
+                <div className="flex flex-col gap-3 shrink-0" style={{ width: DESKTOP_BOARD_WIDTH }}>
+                  {statusBar}
+                  <LudoCanvasBoard
                 pieces={game.pieces}
                 players={game.players}
                 currentTurn={currentColor}
@@ -1359,74 +1309,41 @@ export default function App() {
                 boardSkin={userProfile.equippedBoard}
                 tokenSkin={userProfile.equippedTokens}
               />
-
-              <div className="grid grid-cols-2 gap-2">
-                {renderCorner('blue', 'left')}
-                {renderCorner('yellow', 'right')}
-              </div>
-            </div>
-
-            {/* Side column: match log, chat, controls */}
-            <aside className="w-full lg:w-72 space-y-4">
-              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                <h4 className="text-xs font-bold text-slate-400 tracking-wider">Match log</h4>
-                <ul className="space-y-1.5 text-xs text-slate-300 min-h-[72px]">
-                  {game.log.slice(0, 5).map((line, i) => (
-                    <li key={`${game.log.length}-${i}`} className={i === 0 ? 'font-bold text-white' : 'text-slate-400'}>{line}</li>
-                  ))}
-                </ul>
-              </div>
-
-              {inOnline && online.match ? (
-                <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-400 tracking-wider">Online match</h4>
-                  {online.match.bet > 0 ? (
-                    <div className="flex justify-between text-xs">
-                      <span className="text-slate-400">Bet each: <b className="text-amber-400">{online.match.bet.toLocaleString()}</b></span>
-                      <span className="text-slate-400">Pot: <b className="text-emerald-400">{(online.match.bet * online.match.players.length).toLocaleString()}</b></span>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">Friendly room match: no coins at stake.</p>
-                  )}
-                  <ul className="space-y-1.5">
-                    {online.match.players.map(pl => (
-                      <li key={pl.username} className="flex items-center gap-2 text-xs">
-                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLOR_THEMES[pl.color].primary }} />
-                        <span className="font-bold truncate">{pl.username}</span>
-                        <span className="text-slate-500 ml-auto">{homeCount(pl.color)}/4 home</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="text-[11px] text-slate-500">If you leave or disconnect for 45 s the match counts as a forfeit.</p>
                 </div>
-              ) : (
-              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                <h4 className="text-xs font-bold text-slate-400 tracking-wider flex items-center gap-2">
-                  <MessageSquare size={14} /> In-Game Chat
-                </h4>
-                <div ref={chatBoxRef} className="h-28 overflow-y-auto space-y-2 pr-1 text-xs font-medium text-slate-300">
-                  {chatMessages.map((msg, idx) => (
-                    <div key={idx} className="bg-slate-950 p-2 rounded-lg border border-slate-800/80">
-                      <span className="font-bold text-blue-400">{msg.sender}:</span> {msg.text}
-                    </div>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Send message..."
-                    value={chatInput}
-                    onChange={e => setChatInput(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter') sendChat(); }}
-                    className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                  />
-                  <button onClick={sendChat} aria-label="Send message" className="px-3 rounded-xl bg-blue-600 hover:bg-blue-500 transition">
-                    <Send size={14} />
-                  </button>
+                <div className="w-[250px] shrink-0 flex flex-col justify-between gap-4">
+                  {renderCorner('green', 'right', 'card')}
+                  {sideCard}
+                  {renderCorner('yellow', 'right', 'card')}
                 </div>
               </div>
-              )}
-            </aside>
+            ) : (
+              <div className="w-full flex flex-col items-center gap-6">
+                <div className="flex flex-col gap-3" style={{ width: BOARD_WIDTH }}>
+                  {statusBar}
+                  <div className="grid grid-cols-2 gap-2">
+                    {renderCorner('red', 'left')}
+                    {renderCorner('green', 'right')}
+                  </div>
+                  <LudoCanvasBoard
+                pieces={game.pieces}
+                players={game.players}
+                currentTurn={currentColor}
+                movable={humanMovable}
+                onSelectPiece={idx => (inOnline ? online.move(idx) : dispatch({ type: 'MOVE', idx }))}
+                boardSkin={userProfile.equippedBoard}
+                tokenSkin={userProfile.equippedTokens}
+              />
+                  <div className="grid grid-cols-2 gap-2">
+                    {renderCorner('blue', 'left')}
+                    {renderCorner('yellow', 'right')}
+                  </div>
+                </div>
+                <aside className="w-full max-w-xl space-y-4">
+                  {logCard}
+                  {sideCard}
+                </aside>
+              </div>
+            )}
 
             {/* Online chat: floating button + slide-up panel */}
             {inOnline && account && online.match && !game.winner && !chatOpen && (
@@ -1564,10 +1481,12 @@ export default function App() {
 
                     {!inOnline && careerMatch && humanWon && (
                       <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex justify-around">
+                        {!account && (
                         <div>
                           <p className="text-[10px] text-slate-500 uppercase font-bold">Coins Earned</p>
                           <p className="text-lg font-black text-amber-400">+500</p>
                         </div>
+                        )}
                         <div>
                           <p className="text-[10px] text-slate-500 uppercase font-bold">XP Gained</p>
                           <p className="text-lg font-black text-blue-400">+150 XP</p>
@@ -1648,7 +1567,7 @@ export default function App() {
             )}
 
             <button
-              onClick={handleSpinWheel}
+              onClick={() => void handleSpinWheel()}
               disabled={spinningWheel || !spinReady}
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 font-black text-sm uppercase tracking-wider text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -1657,46 +1576,60 @@ export default function App() {
           </motion.div>
         )}
 
-        {/* ---------------- SCREEN 5: COSMETICS SHOP ---------------- */}
+        {/* ---------------- SCREEN 5: SHOP (real-money coins + skins) ---------------- */}
         {currentScreen === 'SHOP' && (
-          <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-4xl space-y-6">
+          <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-4xl space-y-8">
             <div className="flex justify-between items-center">
-              <h2 className="text-2xl font-black">Cosmetics & Skin Shop</h2>
+              <h2 className="text-2xl font-black">Shop</h2>
               <button onClick={() => setCurrentScreen('DASHBOARD')} aria-label="Back" className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400">
                 <ArrowLeft size={18} />
               </button>
             </div>
 
-            {shopMessage && (
-              <div className="px-4 py-3 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold text-slate-300">{shopMessage}</div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {SHOP_ITEMS.map(item => {
-                const owned = userProfile.owned.includes(item.id);
-                const equipped = isEquipped(item);
-                return (
-                  <div key={item.id} className="p-6 rounded-3xl bg-slate-900 border border-slate-800 space-y-4">
-                    <div className="w-16 h-16 rounded-2xl bg-slate-800 flex items-center justify-center text-blue-400 mx-auto">
-                      <SwatchBook size={32} />
-                    </div>
-                    <div className="text-center">
-                      <h3 className="font-bold text-base">{item.title}</h3>
-                      <p className="text-xs text-slate-400 capitalize">{item.slot} cosmetic</p>
-                    </div>
-                    <button
-                      onClick={() => handleShopAction(item)}
-                      disabled={equipped}
-                      className={`w-full py-3 rounded-xl font-bold text-xs uppercase transition ${
-                        equipped ? 'bg-emerald-600/30 text-emerald-300 cursor-default' : 'bg-blue-600 hover:bg-blue-500'
-                      }`}
-                    >
-                      {equipped ? 'Equipped' : owned ? 'Equip' : `Buy (${item.price.toLocaleString()} ${item.currency})`}
-                    </button>
-                  </div>
-                );
-              })}
+            <div className="p-4 sm:p-6 rounded-3xl bg-slate-900/80 border border-slate-800">
+              <CoinStore online={online} onSignIn={() => setCurrentScreen('ONLINE')} />
             </div>
+
+            <section className="space-y-4">
+              <div>
+                <h3 className="text-lg font-black flex items-center gap-2"><SwatchBook size={18} className="text-blue-400" /> Skins</h3>
+                <p className="text-xs text-slate-400">Dice, pawns and boards. Skins are paid for with your coin wallet ({coinBalance.toLocaleString()} coins).</p>
+              </div>
+
+              {shopMessage && (
+                <div className="px-4 py-3 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold text-slate-300">{shopMessage}</div>
+              )}
+
+              {(['dice', 'tokens', 'board'] as const).map(slot => (
+                <div key={slot} className="space-y-3">
+                  <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500">{slot === 'tokens' ? 'Pawns' : slot === 'board' ? 'Boards' : 'Dice'}</h4>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+                    {SHOP_ITEMS.filter(i => i.slot === slot).map(item => {
+                      const owned = userProfile.owned.includes(item.id);
+                      const equipped = isEquipped(item);
+                      const short = !owned && item.currency === 'coins' && coinBalance < item.price;
+                      return (
+                        <div key={item.id} className={`p-3 sm:p-4 rounded-3xl bg-slate-900 border space-y-3 ${equipped ? 'border-emerald-500/60' : 'border-slate-800'}`}>
+                          <SkinPreview item={item} />
+                          <div className="text-center">
+                            <h3 className="font-bold text-sm">{item.title}</h3>
+                          </div>
+                          <button
+                            onClick={() => void handleShopAction(item)}
+                            disabled={equipped}
+                            className={`w-full py-2.5 rounded-xl font-bold text-xs uppercase transition flex items-center justify-center gap-1.5 ${
+                              equipped ? 'bg-emerald-600/25 text-emerald-300 cursor-default' : owned ? 'bg-blue-600 hover:bg-blue-500' : short ? 'bg-slate-800 text-slate-400 hover:bg-slate-700' : 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 hover:brightness-110'
+                            }`}
+                          >
+                            {equipped ? <><Check size={14} /> Equipped</> : owned ? 'Equip' : <>{short && <Lock size={12} />} {item.price.toLocaleString()} {item.currency}</>}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </section>
           </motion.div>
         )}
 

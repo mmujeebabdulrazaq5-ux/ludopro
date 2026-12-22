@@ -15,3 +15,11 @@ interface ImportMetaEnv {
   readonly VITE_TURN_USERNAME?: string;
   readonly VITE_TURN_CREDENTIAL?: string;
 }
+
+interface ImportMetaEnv {
+  /** where players send real money for coins (shown in the shop checkout) */
+  readonly VITE_PAY_NAME?: string;
+  readonly VITE_PAY_JAZZCASH?: string;
+  readonly VITE_PAY_EASYPAISA?: string;
+  readonly VITE_PAY_BANK?: string;
+}

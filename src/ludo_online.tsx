@@ -130,6 +130,8 @@ export interface OnlineClient {
   clearMatch: () => void;
   dismissInvite: (code: string) => void;
   notify: (text: string, tone?: 'info' | 'good' | 'bad') => void;
+  /** re-read the wallet and everything else from the server right now */
+  refreshNow: () => Promise<void>;
 }
 
 function friendlyError(raw: string): string {
@@ -438,7 +440,8 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
     forfeit: () => { void play('game_forfeit'); },
     clearMatch: () => { matchIdRef.current = null; snapRef.current = null; lastSeqRef.current = -1; setMatch(null); void refresh(); },
     dismissInvite: code => setDismissed(d => [...d, code]),
-    notify
+    notify,
+    refreshNow: refresh
   };
 }
 
