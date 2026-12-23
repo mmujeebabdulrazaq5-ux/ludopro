@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { UserPlus, Check, X, Copy, LogOut, Crown, Users, Globe, Flag, Camera } from 'lucide-react';
+import { UserPlus, Check, X, Copy, LogOut, Crown, Users, Globe, Flag, Camera, Share2, Send } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BET_OPTIONS, COLOR_THEMES } from './shared/ludo_engine';
@@ -492,6 +492,19 @@ export const Avatar: React.FC<{ id?: string; name: string; av?: number; size?: n
   );
 };
 
+/* ---- inviting people who are not (yet) your in-app friends: WhatsApp / share sheet with a link that joins the room ---- */
+export const roomLink = (code: string) => `${window.location.origin}/?room=${encodeURIComponent(code)}`;
+async function shareRoom(code: string, how: 'whatsapp' | 'share', notify: OnlineClient['notify']) {
+  const text = `Join my Ludo room! Code: ${code}\nTap to join: ${roomLink(code)}`;
+  if (how === 'whatsapp') { window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener'); return; }
+  if (typeof navigator.share === 'function') {
+    try { await navigator.share({ title: 'Ludo Master Pro', text }); return; }
+    catch (e) { if (e instanceof DOMException && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); notify('Invite message copied. Paste it to your friend.', 'good'); }
+  catch { notify('Could not share. Tell your friend the code instead.', 'bad'); }
+}
+
 const btn = 'px-3 py-2 rounded-xl text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed';
 
 /* ============================================================================
@@ -825,6 +838,12 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                     aria-label="Copy room code" className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700"
                   ><Copy size={16} /></button>
                 </div>
+                {!room.inMatch && (
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button onClick={() => void shareRoom(room.code, 'whatsapp', client.notify)} className={`${btn} bg-emerald-600 hover:bg-emerald-500 flex items-center gap-1.5`}><Send size={14} /> WhatsApp</button>
+                    <button onClick={() => void shareRoom(room.code, 'share', client.notify)} className={`${btn} bg-slate-800 hover:bg-slate-700 flex items-center gap-1.5`}><Share2 size={14} /> Share link</button>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -846,16 +865,22 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                 </div>
               )}
 
-              {!room.inMatch && social.friends.some(f => f.online && f.status === 'idle') && (
+              {!room.inMatch && social.friends.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-bold text-slate-300">Invite friends</h3>
-                  {social.friends.filter(f => f.online && f.status === 'idle').map(f => (
-                    <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
-                      <Avatar id={f.id} name={f.username} av={f.av} size={32} />
-                      <p className="flex-1 min-w-0 font-bold text-sm truncate">{f.username}</p>
-                      <button onClick={() => client.inviteToRoom(f.id)} disabled={room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
-                    </div>
-                  ))}
+                  {[...social.friends].sort((x, y) => Number(y.online && y.status === 'idle') - Number(x.online && x.status === 'idle')).map(f => {
+                    const free = f.online && f.status === 'idle';
+                    return (
+                      <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                        <Avatar id={f.id} name={f.username} av={f.av} size={32} />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-bold text-sm truncate">{f.username}</p>
+                          <p className="text-[11px] text-slate-500">{!f.online ? 'Offline: send the WhatsApp link above' : free ? 'Online' : 'Busy right now'}</p>
+                        </div>
+                        <button onClick={() => client.inviteToRoom(f.id)} disabled={!free || room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 

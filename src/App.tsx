@@ -521,6 +521,19 @@ export default function App() {
   const fast = game.rules.fastMode;
   const account = online.social?.me ?? null;            // signed-in online account (name + picture come from here)
   const displayName = account?.username ?? userProfile.username;
+  // a friend opened an invite link (?room=ABC123): sign in if needed, then join that room
+  const [pendingRoom, setPendingRoom] = useState<string | null>(() => {
+    const c = new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase() ?? '';
+    return /^[A-Z0-9]{6}$/.test(c) ? c : null;
+  });
+  useEffect(() => {
+    if (!pendingRoom) return;
+    setCurrentScreen('ONLINE');
+    if (!account) return;                                  // the sign-in form is shown; we continue once signed in
+    if (!online.social?.room) online.joinRoom(pendingRoom);
+    window.history.replaceState(null, '', window.location.pathname);
+    setPendingRoom(null);
+  }, [pendingRoom, account?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const coinBalance = account ? account.coins : userProfile.coins; // ONE wallet everywhere: the online one once you are signed in
 
   // online chat (text) + voice, for the running match and for the room lobby
