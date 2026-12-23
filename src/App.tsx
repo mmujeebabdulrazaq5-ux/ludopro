@@ -908,6 +908,15 @@ export default function App() {
                       >
                         {voice.joined && voice.muted ? <MicOff size={18} /> : <Mic size={18} />}
                       </button>
+                      {voice.joined && (
+                        <button
+                          onClick={voice.toggleSpeaker}
+                          aria-label={voice.speakerOff ? 'Turn the speaker on' : 'Turn the speaker off'}
+                          className={`w-10 h-10 -my-1 rounded-xl flex items-center justify-center transition ${voice.speakerOff ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}`}
+                        >
+                          {voice.speakerOff ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                        </button>
+                      )}
                       <button
                         onClick={() => setConfirmForfeit(true)}
                         aria-label="Forfeit match"

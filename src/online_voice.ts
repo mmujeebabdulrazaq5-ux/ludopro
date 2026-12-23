@@ -17,12 +17,15 @@ export interface VoiceApi {
   supported: boolean;
   joined: boolean;
   muted: boolean;
+  /** true = everybody else is silenced on this device (their voice stops coming out of your speaker) */
+  speakerOff: boolean;
   peers: Record<string, PeerState>;
   speaking: Record<string, boolean>;
   error: string;
   join: () => Promise<void>;
   leave: () => void;
   toggleMute: () => void;
+  toggleSpeaker: () => void;
 }
 
 interface Signal { id: number; from: string; kind: 'hello' | 'bye' | 'offer' | 'answer' | 'ice'; payload: Record<string, unknown> }
@@ -46,6 +49,7 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
   const { matchId, myId, memberIds, active, mutedIds } = opts;
   const [joined, setJoined] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [speakerOff, setSpeakerOff] = useState(false);
   const [peers, setPeers] = useState<Record<string, PeerState>>({});
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
@@ -67,7 +71,10 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     joined: false,
     matchId: null as string | null,
     myId: null as string | null,
-    muted: false
+    muted: false,
+    speakerOff: false,
+    recov: new Map<string, { timer: number; tries: number }>(),
+    onVis: null as (() => void) | null
   }).current;
   st.matchId = matchId;
   st.myId = myId;
@@ -119,13 +126,23 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
       let a = st.audios.get(id);
       if (!a) { a = new Audio(); a.autoplay = true; st.audios.set(id, a); }
       a.srcObject = stream;
-      a.muted = mutedRef.current.includes(id);
+      a.muted = st.speakerOff || mutedRef.current.includes(id);
+      a.setAttribute('playsinline', 'true');
       void a.play().catch(() => undefined);
       addMeter(id, stream);
     };
     pc.onconnectionstatechange = () => {
+      if (st.pcs.get(id) !== pc) return; // an old connection that was already replaced
       const s = pc.connectionState;
       setPeer(id, s === 'connected' ? 'connected' : s === 'failed' ? 'failed' : 'connecting');
+      if (s === 'connected') {
+        const r = st.recov.get(id);
+        if (r) { window.clearTimeout(r.timer); st.recov.delete(id); }
+      } else if (s === 'disconnected') {
+        recoverRef.current?.(id, 4000); // brief dropouts often fix themselves, so wait a little first
+      } else if (s === 'failed') {
+        recoverRef.current?.(id, 400);
+      }
     };
     st.pcs.set(id, pc);
     setPeer(id, 'connecting');
@@ -134,7 +151,49 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
 
   const mutedRef = useRef<string[]>(mutedIds);
   mutedRef.current = mutedIds;
-  useEffect(() => { st.audios.forEach((a, id) => { a.muted = mutedIds.includes(id); }); }, [mutedIds, st]);
+  useEffect(() => { st.audios.forEach((a, id) => { a.muted = st.speakerOff || mutedIds.includes(id); }); }, [mutedIds, st]);
+
+  /* ---- keep a call alive: after a few minutes a phone or router often changes the network path
+     (NAT timeout, wifi <-> mobile data). The connection then "disconnects" or "fails". We first try to
+     restart ICE on the same connection and, if that does not help, rebuild the connection from scratch. ---- */
+  const recoverRef = useRef<((id: string, delay: number) => void) | null>(null);
+  const hardReset = useCallback((id: string) => {
+    const sid = st.sid;
+    void sendSignal(id, 'bye', { sid });
+    closePeer(id);
+    st.remoteSid.delete(id);
+    st.helloed.delete(id);
+    st.helloed.add(id);
+    void sendSignal(id, 'hello', { sid });
+  }, [st, sendSignal, closePeer]);
+
+  const attemptRecover = useCallback((id: string) => {
+    const pc = st.pcs.get(id);
+    const rec = st.recov.get(id);
+    if (!rec) return;
+    if (!st.joined || (pc && pc.connectionState === 'connected')) { st.recov.delete(id); return; }
+    rec.tries += 1;
+    if (rec.tries > 8) { st.recov.delete(id); return; }
+    if (!pc) {
+      void sendSignal(id, 'hello', { sid: st.sid });              // nothing to repair: ask again
+    } else if (rec.tries === 1 && st.myId && st.myId < id && pc.signalingState === 'stable') {
+      void (async () => {                                           // gentle fix: restart ICE on the same connection
+        try {
+          const offer = await pc.createOffer({ iceRestart: true });
+          await pc.setLocalDescription(offer);
+          await sendSignal(id, 'offer', { sdp: offer.sdp, sid: st.sid, forSid: st.remoteSid.get(id) ?? '' });
+        } catch { /* the next attempt rebuilds everything */ }
+      })();
+    } else {
+      hardReset(id);                                                // strong fix: start the connection again
+    }
+    rec.timer = window.setTimeout(() => attemptRecover(id), 8000);
+  }, [st, sendSignal, hardReset]);
+
+  recoverRef.current = (id, delay) => {
+    if (st.recov.has(id) || !st.joined) return;
+    st.recov.set(id, { tries: 0, timer: window.setTimeout(() => attemptRecover(id), delay) });
+  };
 
   const flushPending = useCallback(async (id: string) => {
     const pc = st.pcs.get(id);
@@ -198,6 +257,9 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     st.joined = false;
     window.clearInterval(st.poll);
     window.clearInterval(st.meter);
+    st.recov.forEach(r => window.clearTimeout(r.timer));
+    st.recov.clear();
+    if (st.onVis) { document.removeEventListener('visibilitychange', st.onVis); st.onVis = null; }
     const sid = st.sid;
     st.pcs.forEach((_pc, id) => { void sendSignal(id, 'bye', { sid }); });
     [...st.pcs.keys()].forEach(closePeer);
@@ -208,7 +270,7 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     st.meters.clear();
     st.remoteSid.clear();
     st.helloed.clear();
-    setJoined(false); setMuted(false); st.muted = false; setPeers({}); setSpeaking({});
+    setJoined(false); setMuted(false); st.muted = false; setSpeakerOff(false); st.speakerOff = false; setPeers({}); setSpeaking({});
   }, [st, sendSignal, closePeer]);
 
   const join = useCallback(async () => {
@@ -229,6 +291,14 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     st.ctx = Ctx ? new Ctx() : null;
     void st.ctx?.resume();
     if (st.myId) addMeter(st.myId, stream);
+    stream.getAudioTracks().forEach(t => { t.onended = () => setError('Your microphone stopped (another app may have taken it). Leave and join voice chat again.'); });
+    // coming back to the tab / unlocking the phone: wake the audio up again
+    st.onVis = () => {
+      if (document.visibilityState !== 'visible') return;
+      void st.ctx?.resume().catch(() => undefined);
+      st.audios.forEach(a => { void a.play().catch(() => undefined); });
+    };
+    document.addEventListener('visibilitychange', st.onVis);
 
     // ignore handshake messages from earlier voice sessions: start from "now"
     const { data } = await supabase.rpc('get_signals', { p_match: st.matchId, p_after: 0 });
@@ -279,9 +349,16 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     setMuted(next);
   }, [st]);
 
+  const toggleSpeaker = useCallback(() => {
+    const next = !st.speakerOff;
+    st.speakerOff = next;
+    setSpeakerOff(next);
+    st.audios.forEach((a, id) => { a.muted = next || mutedRef.current.includes(id); });
+  }, [st]);
+
   // leave automatically when the match ends or changes
   useEffect(() => { if (!active || !matchId) leave(); }, [active, matchId, leave]);
   useEffect(() => () => { leave(); }, [leave]);
 
-  return { supported, joined, muted, peers, speaking, error, join, leave, toggleMute };
+  return { supported, joined, muted, speakerOff, peers, speaking, error, join, leave, toggleMute, toggleSpeaker };
 }
