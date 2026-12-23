@@ -59,7 +59,7 @@ export interface ServerState {
 }
 export interface ServerMatch {
   id: string;
-  kind: 'challenge' | 'room';
+  kind: 'challenge' | 'room' | 'random';
   bet: number;
   status: 'active' | 'finished' | 'aborted';
   seq: number;

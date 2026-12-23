@@ -78,7 +78,7 @@ export async function fetchLeaderboard(): Promise<{ id: string; username: string
 export type ConnStatus = 'connecting' | 'open' | 'authed' | 'failed';
 export interface OnlineMatchInfo {
   id: string;
-  kind: 'challenge' | 'room';
+  kind: 'challenge' | 'room' | 'random';
   bet: number;
   myColor: Color;
   players: MatchPlayer[];
@@ -102,6 +102,8 @@ export interface OnlineClient {
   room: RoomInfo | null;
   challengesIn: ChallengeIn[];
   challengeOut: ChallengeOut | null;
+  /** quick match: we are waiting in the queue for a random opponent with this bet */
+  searching: { bet: number; since: number } | null;
   roomInvites: RoomInvite[];
   match: OnlineMatchInfo | null;
   turnSecondsLeft: number;
@@ -124,6 +126,8 @@ export interface OnlineClient {
   challenge: (id: string, bet: number) => void;
   respondChallenge: (id: string, accept: boolean) => void;
   cancelChallenge: (id: string) => void;
+  findMatch: (bet: number) => void;
+  cancelFindMatch: () => void;
   roll: () => void;
   move: (idx: number) => void;
   forfeit: () => void;
@@ -161,6 +165,7 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
   const [match, setMatch] = useState<OnlineMatchInfo | null>(null);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState(TURN_SECONDS);
   const [dismissed, setDismissed] = useState<string[]>([]);
+  const [searching, setSearching] = useState<{ bet: number; since: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const uidRef = useRef<string | null>(null);
@@ -409,6 +414,33 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
     }).catch(() => { setConn('failed'); setError(friendlyError('Failed to fetch')); });
   }, [startSession, refresh, probe]);
 
+  /* ----- quick match: ask the server every 4 s until an opponent with the same bet is found (gives up after 60 s) ----- */
+  const searchBet = searching?.bet ?? 0;
+  useEffect(() => {
+    if (!searchBet || !supabase) return;
+    const sb = supabase;
+    const since = Date.now();
+    let stopped = false;
+    const ask = async () => {
+      if (stopped) return;
+      if (Date.now() - since > 60000) {
+        stopped = true; setSearching(null);
+        void sb.rpc('cancel_find_match');
+        notify('No opponent found right now. Try again in a minute, or challenge a friend.', 'info');
+        return;
+      }
+      const { data, error: err } = await sb.rpc('find_match', { p_bet: searchBet });
+      if (stopped) return;
+      if (err) { stopped = true; setSearching(null); notify(friendlyError(err.message), 'bad'); return; }
+      if (data === 'matched') { stopped = true; setSearching(null); notify('Opponent found! Good luck.', 'good'); void refresh(); }
+    };
+    void ask();
+    const id = window.setInterval(() => { void ask(); }, 4000);
+    return () => { stopped = true; window.clearInterval(id); };
+  }, [searchBet, notify, refresh]);
+  // leaving or signing out: take yourself out of the queue
+  useEffect(() => { if (!uid) setSearching(null); }, [uid]);
+
   // derived values (countdowns are measured from the moment the snapshot arrived)
   const challengesIn = useMemo<ChallengeIn[]>(() => (social?.challengesIn ?? []).map(c => ({
     id: c.id, from: c.from, bet: c.bet, expiresAt: socialAt + c.secondsLeft * 1000
@@ -419,7 +451,7 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
   const roomInvites = useMemo<RoomInvite[]>(() => (social?.invites ?? []).filter(i => !dismissed.includes(i.code)), [social, dismissed]);
 
   return {
-    configured: onlineConfigured, conn, error, social, room: social?.room ?? null, challengesIn, challengeOut, roomInvites,
+    configured: onlineConfigured, conn, error, social, room: social?.room ?? null, challengesIn, challengeOut, searching, roomInvites,
     match, turnSecondsLeft, toasts,
     connect, register, login, logout, setAvatar,
     refill: () => { void run('claim_refill'); },
@@ -435,6 +467,8 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
     challenge: (id, bet) => { void run('create_challenge', { p_to: id, p_bet: bet }); },
     respondChallenge: (id, accept) => { void run('respond_challenge', { p_id: id, p_accept: accept }); },
     cancelChallenge: id => { void run('cancel_challenge', { p_id: id }); },
+    findMatch: bet => { setSearching({ bet, since: Date.now() }); },
+    cancelFindMatch: () => { setSearching(null); if (supabase) void supabase.rpc('cancel_find_match'); },
     roll: () => { void play('game_roll'); },
     move: idx => { void play('game_move', { p_idx: idx }); },
     forfeit: () => { void play('game_forfeit'); },
@@ -694,6 +728,32 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
       {tab === 'challenge' && (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
           <BetPicker bet={bet} setBet={setBet} coins={me.coins} />
+
+          {/* random opponent */}
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-600/20 to-blue-600/10 border border-purple-500/30 space-y-3">
+            <div>
+              <h3 className="text-sm font-black text-purple-200">Quick match</h3>
+              <p className="text-xs text-slate-400">Play against a random player who picked the same bet. No friend needed.</p>
+            </div>
+            {client.searching ? (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-bold text-purple-200 flex items-center gap-2 min-w-0">
+                  <span className="w-3 h-3 rounded-full border-2 border-purple-300 border-t-transparent animate-spin shrink-0" />
+                  Looking for an opponent with {client.searching.bet.toLocaleString()} bet… {Math.min(60, Math.floor((now - client.searching.since) / 1000))}s
+                </p>
+                <button onClick={client.cancelFindMatch} className={`${btn} bg-slate-800 hover:bg-slate-700 shrink-0`}>Cancel</button>
+              </div>
+            ) : (
+              <button
+                onClick={() => client.findMatch(bet)}
+                disabled={iAmBusy || !!challengeOut || me.coins < bet}
+                title={iAmBusy ? 'Leave your room or match first' : me.coins < bet ? 'Not enough coins for this bet' : 'Find a random opponent'}
+                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-purple-600 to-blue-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Find opponent · {bet.toLocaleString()} each
+              </button>
+            )}
+          </div>
 
           {challengeOut && (
             <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">

@@ -522,6 +522,7 @@ export default function App() {
   const account = online.social?.me ?? null;            // signed-in online account (name + picture come from here)
   const displayName = account?.username ?? userProfile.username;
   // a friend opened an invite link (?room=ABC123): sign in if needed, then join that room
+  const [friendPromptDone, setFriendPromptDone] = useState<string | null>(null); // match id whose "add friend?" box was closed
   const [pendingRoom, setPendingRoom] = useState<string | null>(() => {
     const c = new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase() ?? '';
     return /^[A-Z0-9]{6}$/.test(c) ? c : null;
@@ -1500,6 +1501,35 @@ export default function App() {
                         )}
                       </div>
                     )}
+
+                    {inOnline && online.match?.result && !online.match.result.aborted && online.match.id !== friendPromptDone && (() => {
+                      const soc = online.social;
+                      const strangers = online.match.players.filter(p =>
+                        p.id !== account?.id && !soc?.friends.some(f => f.id === p.id));
+                      if (strangers.length === 0) return null;
+                      return (
+                        <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3 text-left">
+                          <p className="text-xs font-bold text-slate-300">Enjoyed the game? Add {strangers.length > 1 ? 'players' : strangers[0].username} as a friend to play again later.</p>
+                          {strangers.map(p => {
+                            const sent = !!soc?.outgoing.some(o => o.id === p.id);
+                            return (
+                              <div key={p.id} className="flex items-center gap-3">
+                                <Avatar id={p.id} name={p.username} av={p.av} size={32} />
+                                <span className="flex-1 min-w-0 text-sm font-bold truncate">{p.username}</span>
+                                <button
+                                  onClick={() => online.friendRequest(p.username)}
+                                  disabled={sent}
+                                  className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-emerald-300 transition"
+                                >
+                                  {sent ? 'Request sent' : 'Add friend'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                          <button onClick={() => setFriendPromptDone(online.match?.id ?? null)} className="w-full py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-300 transition">No thanks</button>
+                        </div>
+                      );
+                    })()}
 
                     {!inOnline && careerMatch && humanWon && (
                       <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex justify-around">
