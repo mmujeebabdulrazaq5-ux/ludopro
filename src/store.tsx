@@ -283,7 +283,7 @@ const Checkout: React.FC<{ pack: CoinPack; onClose: () => void; onDone: () => vo
             >
               {busy ? 'Sending…' : 'I have paid, add my coins'}
             </button>
-            <p className="text-[11px] text-slate-500 flex items-start gap-1.5"><Clock size={12} className="mt-0.5 shrink-0" /> Coins are added after the payment is checked, usually within a few minutes. Wrong or fake IDs are rejected.</p>
+            <p className="text-[11px] text-slate-500 flex items-start gap-1.5"><Clock size={12} className="mt-0.5 shrink-0" /> Coins are added automatically when your payment arrives, usually within a minute. If it takes longer we check it by hand. Wrong or fake IDs are rejected.</p>
           </>
         )}
       </motion.div>
