@@ -83,7 +83,8 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
 
   const sendSignal = useCallback(async (to: string, kind: Signal['kind'], payload: Record<string, unknown>) => {
     if (!supabase || !st.matchId) return;
-    await supabase.rpc('send_signal', { p_match: st.matchId, p_to: to, p_kind: kind, p_payload: payload });
+    const { error: err } = await supabase.rpc('send_signal', { p_match: st.matchId, p_to: to, p_kind: kind, p_payload: payload });
+    if (err) setError(`Voice could not reach the other player: ${err.message}`);
   }, [st]);
 
   const setPeer = useCallback((id: string, state: PeerState | null) => {
@@ -146,6 +147,7 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     };
     st.pcs.set(id, pc);
     setPeer(id, 'connecting');
+    recoverRef.current?.(id, 15000); // if it is still not connected after 15 s, retry and explain
     return pc;
   }, [st, sendSignal, setPeer, addMeter]);
 
@@ -173,6 +175,9 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     if (!rec) return;
     if (!st.joined || (pc && pc.connectionState === 'connected')) { st.recov.delete(id); return; }
     rec.tries += 1;
+    if (rec.tries === 2 && !(import.meta.env.VITE_TURN_URL ?? '').trim()) {
+      setError('Voice cannot connect directly on these networks (mobile data often blocks it). The game owner must add a free TURN server: see README, "Voice chat".');
+    }
     if (rec.tries > 8) { st.recov.delete(id); return; }
     if (!pc) {
       void sendSignal(id, 'hello', { sid: st.sid });              // nothing to repair: ask again
@@ -301,7 +306,8 @@ export function useVoice(opts: { matchId: string | null; myId: string | null; me
     document.addEventListener('visibilitychange', st.onVis);
 
     // ignore handshake messages from earlier voice sessions: start from "now"
-    const { data } = await supabase.rpc('get_signals', { p_match: st.matchId, p_after: 0 });
+    const { data, error: sigErr } = await supabase.rpc('get_signals', { p_match: st.matchId, p_after: 0 });
+    if (sigErr) { setError(`Voice setup failed: ${sigErr.message}. Run the latest supabase/schema.sql.`); }
     st.lastId = Math.max(0, ...((data as Signal[] | null) ?? []).map(s => s.id));
     st.joined = true;
     setJoined(true);
