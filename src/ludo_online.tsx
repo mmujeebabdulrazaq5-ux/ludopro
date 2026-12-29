@@ -109,7 +109,13 @@ export interface OnlineClient {
   turnSecondsLeft: number;
   toasts: ToastItem[];
   connect: () => void;
-  register: (email: string, username: string, password: string, avatar?: string) => Promise<void>;
+  /** resolves to true when the account was created but the emailed code still has to be entered */
+  register: (email: string, username: string, password: string, avatar?: string) => Promise<boolean>;
+  /** the four below resolve to an error text, or null when everything worked */
+  verifyEmail: (email: string, code: string) => Promise<string | null>;
+  resendCode: (email: string) => Promise<string | null>;
+  forgotPassword: (email: string) => Promise<string | null>;
+  resetPassword: (email: string, code: string, password: string) => Promise<string | null>;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   setAvatar: (dataUrl: string) => Promise<void>;
@@ -146,6 +152,8 @@ function friendlyError(raw: string): string {
   if (/user already registered|already been registered/i.test(raw)) return 'That email already has an account. Sign in instead.';
   if (/database error saving new user/i.test(raw)) return 'That username is not available. Try another one.';
   if (/password should be at least/i.test(raw)) return 'Password must be at least 6 characters.';
+  if (/email not confirmed/i.test(raw)) return 'Please confirm your email first. Tap "I have a confirmation code" below.';
+  if (/otp|token has expired|token is invalid|expired or is invalid/i.test(raw)) return 'That code is wrong or has expired. Ask for a new code.';
   if (/rate limit|too many/i.test(raw)) return 'Too many attempts. Wait a minute and try again.';
   return raw;
 }
@@ -366,24 +374,49 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
     if (err) setError(friendlyError(err.message));
   }, []);
 
-  const register = useCallback(async (email: string, username: string, password: string, avatar?: string) => {
-    if (!supabase) return;
+  const register = useCallback(async (email: string, username: string, password: string, avatar?: string): Promise<boolean> => {
+    if (!supabase) return false;
     setError('');
     const name = username.trim();
     try {
       const { data: free, error: freeErr } = await supabase.rpc('username_available', { p_username: name });
-      if (freeErr) { setError(friendlyError(freeErr.message)); return; }
-      if (!free) { setError('That username is taken or not valid (3-16 letters, numbers or _).'); return; }
+      if (freeErr) { setError(friendlyError(freeErr.message)); return false; }
+      if (!free) { setError('That username is taken or not valid (3-16 letters, numbers or _).'); return false; }
       pendingAvatar.current = avatar ?? null;
       const { data, error: err } = await supabase.auth.signUp({ email: email.trim(), password, options: { data: { username: name } } });
-      if (err) { pendingAvatar.current = null; setError(friendlyError(err.message)); return; }
-      if (!data.session) {
-        pendingAvatar.current = null;
-        setError('Account created. Check your email to confirm it, then sign in.');
-      }
+      if (err) { pendingAvatar.current = null; setError(friendlyError(err.message)); return false; }
+      return !data.session;   // no session = the emailed code has to be entered first (the picture is kept until then)
     } catch (e) {
       setError(friendlyError(e instanceof Error ? e.message : 'Failed to fetch'));
+      return false;
     }
+  }, []);
+
+  const verifyEmail = useCallback(async (email: string, code: string): Promise<string | null> => {
+    if (!supabase) return 'Not connected.';
+    const { error: err } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.replace(/\s/g, ''), type: 'signup' });
+    return err ? friendlyError(err.message) : null;      // on success Supabase signs the player in by itself
+  }, []);
+
+  const resendCode = useCallback(async (email: string): Promise<string | null> => {
+    if (!supabase) return 'Not connected.';
+    const { error: err } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
+    return err ? friendlyError(err.message) : null;
+  }, []);
+
+  const forgotPassword = useCallback(async (email: string): Promise<string | null> => {
+    if (!supabase) return 'Not connected.';
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim());
+    return err ? friendlyError(err.message) : null;
+  }, []);
+
+  const resetPassword = useCallback(async (email: string, code: string, password: string): Promise<string | null> => {
+    if (!supabase) return 'Not connected.';
+    if (password.length < 6) return 'Password must be at least 6 characters.';
+    const { error: vErr } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.replace(/\s/g, ''), type: 'recovery' });
+    if (vErr) return friendlyError(vErr.message);
+    const { error: uErr } = await supabase.auth.updateUser({ password });
+    return uErr ? friendlyError(uErr.message) : null;
   }, []);
 
   const logout = useCallback(async () => {
@@ -453,7 +486,7 @@ export function useOnlineClient(handlers: OnlineHandlers): OnlineClient {
   return {
     configured: onlineConfigured, conn, error, social, room: social?.room ?? null, challengesIn, challengeOut, searching, roomInvites,
     match, turnSecondsLeft, toasts,
-    connect, register, login, logout, setAvatar,
+    connect, register, login, logout, setAvatar, verifyEmail, resendCode, forgotPassword, resetPassword,
     refill: () => { void run('claim_refill'); },
     friendRequest: username => { void run('send_friend_request', { p_username: username }); },
     friendRespond: (id, accept) => { void run('respond_friend_request', { p_from: id, p_accept: accept }); },
@@ -545,7 +578,11 @@ const btn = 'px-3 py-2 rounded-xl text-xs font-bold transition disabled:opacity-
    SIGN-IN CARD
 ============================================================================ */
 const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'verify' | 'forgot' | 'reset'>('login');
+  const [code, setCode] = useState('');
+  const [info, setInfo] = useState('');      // green message
+  const [localErr, setLocalErr] = useState(''); // red message for the code / reset steps
+  const [cooldown, setCooldown] = useState(0);
   const [email, setEmail] = useState('');
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
@@ -554,19 +591,35 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
   const [working, setWorking] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const ready = client.configured && client.conn === 'open';
+  const emailOk = /^\S+@\S+\.\S+$/.test(email.trim());
   const canSubmit = ready && !working && !!email.trim() && !!pass && (mode === 'login' || !!user.trim());
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setTimeout(() => setCooldown(c => c - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [cooldown]);
+  const go = (m: typeof mode) => { setMode(m); setCode(''); setInfo(''); setLocalErr(''); };
 
   const submit = async () => {
     if (!canSubmit) return;
     setWorking(true);
     try {
       if (mode === 'login') await client.login(email, pass);
-      else await client.register(email, user, pass, pic ?? undefined);
+      else if (mode === 'register') {
+        const needsCode = await client.register(email, user, pass, pic ?? undefined);
+        if (needsCode) { go('verify'); setInfo(`We sent a code to ${email.trim()}. Enter it below.`); setCooldown(30); }
+      }
     } finally {
       setWorking(false);
     }
   };
   const onEnter = (e: React.KeyboardEvent) => { if (e.key === 'Enter') void submit(); };
+  const run = async (fn: () => Promise<string | null>, ok?: () => void) => {
+    setWorking(true); setLocalErr(''); setInfo('');
+    try { const err = await fn(); if (err) setLocalErr(err); else ok?.(); } finally { setWorking(false); }
+  };
+  const sendVerifyCode = () => run(() => client.resendCode(email), () => { setInfo('A new code is on its way. Check your inbox and spam folder.'); setCooldown(30); });
+  const sendResetCode = () => run(() => client.forgotPassword(email), () => { go('reset'); setInfo(`We sent a code to ${email.trim()}. Enter it with your new password.`); setCooldown(30); });
   const field = 'w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-bold focus:outline-none focus:border-blue-500';
 
   return (
@@ -579,13 +632,73 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
         </div>
       </div>
 
+      {(mode === 'login' || mode === 'register') && (
       <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
         {(['login', 'register'] as const).map(m => (
-          <button key={m} onClick={() => setMode(m)} className={`py-2.5 rounded-xl font-bold text-xs uppercase transition ${mode === m ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>
+          <button key={m} onClick={() => go(m)} className={`py-2.5 rounded-xl font-bold text-xs uppercase transition ${mode === m ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>
             {m === 'login' ? 'Sign in' : 'Create account'}
           </button>
         ))}
       </div>
+      )}
+
+      {(mode === 'verify' || mode === 'forgot' || mode === 'reset') && (
+        <div className="space-y-4">
+          <div>
+            <h3 className="text-lg font-black">{mode === 'verify' ? 'Confirm your email' : mode === 'forgot' ? 'Forgot your password?' : 'Choose a new password'}</h3>
+            <p className="text-xs text-slate-400 mt-1">
+              {mode === 'verify' && 'Type the code we emailed you to finish creating your account.'}
+              {mode === 'forgot' && 'Enter your account email and we will send you a code to set a new password.'}
+              {mode === 'reset' && 'Type the code from the email and pick a new password.'}
+            </p>
+          </div>
+          <input value={email} onChange={e => setEmail(e.target.value)} type="email" placeholder="Email" autoCapitalize="off" autoComplete="email" className={field} />
+          {(mode === 'verify' || mode === 'reset') && (
+            <input value={code} onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 8))} inputMode="numeric" autoComplete="one-time-code" placeholder="Code from your email" className={`${field} tracking-[0.3em] text-center text-lg`} />
+          )}
+          {mode === 'reset' && (
+            <input value={pass} onChange={e => setPass(e.target.value)} type="password" placeholder="New password (6+ characters)" autoComplete="new-password" className={field} />
+          )}
+          {info && <p className="text-xs font-bold text-emerald-400">{info}</p>}
+          {localErr && <p className="text-xs font-bold text-rose-400">{localErr}</p>}
+
+          {mode === 'verify' && (
+            <button
+              onClick={() => void run(() => client.verifyEmail(email, code))}
+              disabled={!ready || working || !emailOk || code.length < 6}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >{working ? 'Please wait…' : 'Confirm and play'}</button>
+          )}
+          {mode === 'forgot' && (
+            <button
+              onClick={() => void sendResetCode()}
+              disabled={!ready || working || !emailOk}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >{working ? 'Sending…' : 'Send me a code'}</button>
+          )}
+          {mode === 'reset' && (
+            <button
+              onClick={() => void run(() => client.resetPassword(email, code, pass))}
+              disabled={!ready || working || !emailOk || code.length < 6 || pass.length < 6}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >{working ? 'Please wait…' : 'Save new password and sign in'}</button>
+          )}
+
+          <div className="flex items-center justify-between gap-3 text-xs font-bold">
+            {mode === 'verify' && (
+              <button onClick={() => void sendVerifyCode()} disabled={working || cooldown > 0 || !emailOk} className="text-blue-400 disabled:text-slate-600">
+                {cooldown > 0 ? `Send a new code (${cooldown}s)` : 'Send a new code'}
+              </button>
+            )}
+            {mode === 'reset' && (
+              <button onClick={() => void sendResetCode()} disabled={working || cooldown > 0 || !emailOk} className="text-blue-400 disabled:text-slate-600">
+                {cooldown > 0 ? `Send a new code (${cooldown}s)` : 'Send a new code'}
+              </button>
+            )}
+            <button onClick={() => go('login')} className="text-slate-400 hover:text-slate-200 ml-auto">Back to sign in</button>
+          </div>
+        </div>
+      )}
 
       {mode === 'register' && (
         <div className="flex items-center gap-4">
@@ -611,6 +724,7 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
       )}
       {picError && <p className="text-xs font-bold text-rose-400">{picError}</p>}
 
+      {(mode === 'login' || mode === 'register') && (<>
       <div className="space-y-3">
         <input value={email} onChange={e => setEmail(e.target.value)} onKeyDown={onEnter} type="email" placeholder="Email" autoCapitalize="off" autoComplete="email" className={field} />
         {mode === 'register' && (
@@ -629,6 +743,13 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
           {working ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account (5,000 coins)'}
         </button>
       )}
+      {mode === 'login' && (
+        <div className="flex items-center justify-between gap-3 text-xs font-bold">
+          <button onClick={() => go('forgot')} className="text-blue-400 hover:text-blue-300">Forgot password?</button>
+          <button onClick={() => go('verify')} className="text-slate-400 hover:text-slate-200">I have a confirmation code</button>
+        </div>
+      )}
+      </>)}
     </motion.div>
   );
 };
