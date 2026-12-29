@@ -6,7 +6,7 @@ import {
   Send, RotateCw, Pause, Globe, Flag, Camera, Trash2, Mic, MicOff, Plus, Lock, Check
 } from 'lucide-react';
 import {
-  BOARD_SIZE, FINISH, COLOR_THEMES, DEFAULT_RULES, initialGame,
+  BOARD_SIZE, FINISH, COLOR_THEMES, ALL_COLORS, DEFAULT_RULES, initialGame,
   cap, seatsFor, tokenCenter, autoPick, gameReducer, LudoAIEngine
 } from './shared/ludo_engine';
 import type {
@@ -450,6 +450,40 @@ const WHEEL_REWARDS: WheelReward[] = [
 ];
 const WHEEL_COLORS = ['#3B82F6', '#6366F1', '#A855F7', '#06B6D4'];
 const SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const OPPOSITE: Record<Color, Color> = { red: 'yellow', yellow: 'red', green: 'blue', blue: 'green' };
+const byBoardOrder = (colors: Color[]) => ALL_COLORS.filter(c => colors.includes(c));
+/** which seats play against the computer when the human chose colour `mine` */
+function aiSeats(count: number, mine: Color): Color[] {
+  if (count >= 4) return [...ALL_COLORS];
+  if (count <= 2) return byBoardOrder([mine, OPPOSITE[mine]]);
+  const drop: Color = mine === 'blue' ? 'green' : 'blue';
+  return ALL_COLORS.filter(c => c !== drop);
+}
+
+/** a row of four colour buttons */
+const ColorPicker: React.FC<{ value: Color; onPick: (c: Color) => void; size?: 'sm' | 'md' }> = ({ value, onPick, size = 'md' }) => (
+  <div className="flex gap-1.5" role="radiogroup" aria-label="Choose a colour">
+    {ALL_COLORS.map(c => {
+      const t = COLOR_THEMES[c];
+      const on = value === c;
+      return (
+        <button
+          key={c}
+          type="button"
+          role="radio"
+          aria-checked={on}
+          aria-label={c}
+          onClick={() => onPick(c)}
+          className={`${size === 'sm' ? 'w-8 h-8' : 'w-10 h-10'} rounded-full flex items-center justify-center transition ${on ? 'scale-110 ring-2 ring-white' : 'opacity-70 hover:opacity-100'}`}
+          style={{ background: `radial-gradient(circle at 35% 30%, ${t.light}, ${t.primary} 60%, ${t.secondary})`, boxShadow: on ? `0 0 14px ${t.primary}` : 'none' }}
+        >
+          {on && <Check size={size === 'sm' ? 14 : 18} className="text-white drop-shadow" strokeWidth={3} />}
+        </button>
+      );
+    })}
+  </div>
+);
+
 const BOARD_WIDTH = 'min(100%, clamp(300px, calc(100svh - 380px), 540px))';
 // desktop: as big as the screen allows, leaving room for the two player columns
 const DESKTOP_BOARD_WIDTH = 'clamp(380px, min(calc(100svh - 250px), calc(100vw - 640px)), 760px)';
@@ -464,6 +498,21 @@ export default function App() {
   // Match setup (what the next match will use)
   const [aiDifficulty, setAiDifficulty] = useState<Difficulty>('hard');
   const [playerCount, setPlayerCount] = useState(4);       // Pass & Play / lobby
+  const [aiColor, setAiColor] = useState<Color>('red');     // the colour you play against the computer
+  // Pass & Play: row i = friend i, each with a name and a colour (colours are always 4 different ones)
+  const [seatSetup, setSeatSetup] = useState<{ color: Color; name: string }[]>(
+    ALL_COLORS.map((c, i) => ({ color: c, name: `Player ${i + 1}` }))
+  );
+  const [seatNames, setSeatNames] = useState<Partial<Record<Color, string>>>({}); // names of the match that is running
+  // choosing a colour somebody else has swaps the two colours, so nobody ever ends up without one
+  const pickSeatColor = (row: number, color: Color) =>
+    setSeatSetup(prev => {
+      const other = prev.findIndex((r, i) => i !== row && r.color === color);
+      const next = prev.map(r => ({ ...r }));
+      if (other >= 0) next[other].color = prev[row].color;
+      next[row].color = color;
+      return next;
+    });
   const [aiPlayerCount, setAiPlayerCount] = useState(4);   // Computer mode: you + (n - 1) bots
   const [paused, setPaused] = useState(false);
   const [confirmForfeit, setConfirmForfeit] = useState(false);
@@ -570,15 +619,21 @@ export default function App() {
     if (mode === 'AI') setAiPlayerCount(count);
     else setPlayerCount(count);
     setPaused(false);
-    const other: PlayerKind = mode === 'LOCAL' ? 'human' : 'ai';
-    dispatch({
-      type: 'START',
-      players: seatsFor(count),
-      rules,
-      mode,
-      difficulty,
-      kinds: { red: 'human', green: other, yellow: other, blue: other }
-    });
+
+    let players: Color[];
+    const kinds: Record<Color, PlayerKind> = { red: 'ai', green: 'ai', yellow: 'ai', blue: 'ai' };
+    const names: Partial<Record<Color, string>> = {};
+    if (mode === 'LOCAL') {
+      const rows = seatSetup.slice(0, count);
+      players = byBoardOrder(rows.map(r => r.color));
+      rows.forEach((r, i) => { kinds[r.color] = 'human'; names[r.color] = r.name.trim().slice(0, 14) || `Player ${i + 1}`; });
+    } else {
+      players = aiSeats(count, aiColor);
+      kinds[aiColor] = 'human';
+      names[aiColor] = 'You';
+    }
+    setSeatNames(names);
+    dispatch({ type: 'START', players, rules, mode, difficulty, kinds });
     setCurrentScreen('GAME');
   };
 
@@ -812,19 +867,19 @@ export default function App() {
       return p ? (color === myColor ? `${p.username} (you)` : p.username) : '';
     }
     if (game.kinds[color] === 'ai') return `Bot (${game.difficulty})`;
-    if (game.mode === 'LOCAL') return `Player ${game.players.indexOf(color) + 1}`;
-    return 'You';
+    if (game.mode === 'LOCAL') return seatNames[color] ?? `Player ${game.players.indexOf(color) + 1}`;
+    return seatNames[color] ?? 'You';
   };
 
   const homeCount = (color: Color) => game.pieces[color].filter(s => s === FINISH).length;
 
   const canAct = inOnline ? currentColor === myColor : isHumanTurn;
-  const actorName = inOnline ? (online.match?.players.find(p => p.color === currentColor)?.username ?? cap(currentColor)) : cap(currentColor);
+  const actorName = inOnline ? (online.match?.players.find(p => p.color === currentColor)?.username ?? cap(currentColor)) : (game.mode === 'LOCAL' ? (seatNames[currentColor] ?? cap(currentColor)) : cap(currentColor));
   const showTimer = inOnline ? (game.phase === 'ROLL' || game.phase === 'SELECT') : (isHumanTurn && matchInProgress);
 
   const statusText = (() => {
     switch (game.phase) {
-      case 'ROLL': return canAct ? (inOnline ? 'Your turn: roll the dice' : `${cap(currentColor)}, roll the dice`) : `${actorName} is about to roll`;
+      case 'ROLL': return canAct ? (inOnline ? 'Your turn: roll the dice' : `${actorName}, roll the dice`) : `${actorName} is about to roll`;
       case 'ROLLING': return 'Rolling…';
       case 'SELECT': return canAct ? 'Tap a glowing token to move it' : `${actorName} is choosing a move`;
       case 'MOVING': return 'Moving…';
@@ -899,6 +954,19 @@ export default function App() {
     });
     return () => { cancelled = true; };
   }, [currentScreen]);
+
+  // one line that says what voice is doing, so problems are visible instead of silent
+  const voiceBanner = (() => {
+    if (!voice.joined || !online.match) return null;
+    const others = online.match.players.filter(p => p.id !== account?.id);
+    const states = others.map(p => voice.peers[p.id]);
+    let text = 'Connecting voice…';
+    let tone = 'text-amber-300 bg-amber-500/10 border-amber-500/30';
+    if (states.length > 0 && states.every(s => s === 'connected')) { text = 'Voice connected: you can talk'; tone = 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'; }
+    else if (states.some(s => s === 'failed')) { text = 'Voice connection failed (network). Retrying…'; tone = 'text-rose-300 bg-rose-500/10 border-rose-500/30'; }
+    else if (states.every(s => !s)) { text = 'Waiting for the other players to tap the mic button…'; tone = 'text-slate-300 bg-slate-800/60 border-slate-700'; }
+    return <p className={`text-[11px] font-bold text-center px-3 py-1.5 rounded-xl border ${tone}`}>{text}</p>;
+  })();
 
   const statusBar = (
               <div className="w-full flex items-center justify-between bg-slate-900 px-4 py-2.5 rounded-2xl border border-slate-800">
@@ -1169,6 +1237,10 @@ export default function App() {
                   </div>
                   <p className="text-[11px] text-slate-500">You + {aiPlayerCount - 1} bot{aiPlayerCount - 1 > 1 ? 's' : ''}</p>
                 </div>
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Your colour</p>
+                  <ColorPicker value={aiColor} onPick={setAiColor} />
+                </div>
                 <button onClick={() => initNewMatch('AI', aiDifficulty, aiPlayerCount)} className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-xs uppercase tracking-wider transition">
                   Start Game
                 </button>
@@ -1193,8 +1265,14 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <button onClick={() => initNewMatch('LOCAL', 'hard', playerCount)} className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-xs uppercase tracking-wider transition">
-                  Play Offline
+                <div className="flex items-center gap-1.5" aria-label="Colours of the players">
+                  {seatSetup.slice(0, playerCount).map(r => (
+                    <span key={r.color} className="w-5 h-5 rounded-full" style={{ background: COLOR_THEMES[r.color].primary }} />
+                  ))}
+                  <span className="text-[11px] text-slate-500 ml-1">Pick names and colours next</span>
+                </div>
+                <button onClick={openLobby} className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-xs uppercase tracking-wider transition">
+                  Choose Players & Start
                 </button>
               </div>
 
@@ -1233,7 +1311,7 @@ export default function App() {
         {currentScreen === 'LOBBY' && (
           <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 space-y-6">
             <div className="flex justify-between items-center">
-              <h2 className="text-2xl font-black">Pass & Play: Custom Rules</h2>
+              <h2 className="text-2xl font-black">Pass & Play: Players & Rules</h2>
               <button onClick={() => setCurrentScreen('DASHBOARD')} aria-label="Back" className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400">
                 <ArrowLeft size={18} />
               </button>
@@ -1252,6 +1330,27 @@ export default function App() {
                   >
                     {num} Players
                   </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-slate-300">Names and colours</h3>
+              <p className="text-xs text-slate-500">Everyone types a name and taps a colour. Pick a colour that is already taken and the two players swap colours.</p>
+              <div className="space-y-2">
+                {seatSetup.slice(0, playerCount).map((row, i) => (
+                  <div key={i} className="p-3 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center gap-3" style={{ borderLeft: `4px solid ${COLOR_THEMES[row.color].primary}` }}>
+                    <input
+                      value={row.name}
+                      onChange={e => setSeatSetup(prev => prev.map((r, k) => (k === i ? { ...r, name: e.target.value.slice(0, 14) } : r)))}
+                      onFocus={e => e.target.select()}
+                      maxLength={14}
+                      placeholder={`Player ${i + 1}`}
+                      aria-label={`Name of player ${i + 1}`}
+                      className="flex-1 min-w-0 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-sm font-bold focus:outline-none focus:border-blue-500"
+                    />
+                    <ColorPicker value={row.color} onPick={c => pickSeatColor(i, c)} size="sm" />
+                  </div>
                 ))}
               </div>
             </div>
@@ -1323,6 +1422,7 @@ export default function App() {
                 </div>
                 <div className="flex flex-col gap-3 shrink-0" style={{ width: DESKTOP_BOARD_WIDTH }}>
                   {statusBar}
+                  {voiceBanner}
                   <LudoCanvasBoard
                 pieces={game.pieces}
                 players={game.players}
@@ -1343,6 +1443,7 @@ export default function App() {
               <div className="w-full flex flex-col items-center gap-6">
                 <div className="flex flex-col gap-3" style={{ width: BOARD_WIDTH }}>
                   {statusBar}
+                  {voiceBanner}
                   <div className="grid grid-cols-2 gap-2">
                     {renderCorner('red', 'left')}
                     {renderCorner('green', 'right')}
@@ -1470,7 +1571,7 @@ export default function App() {
                     </div>
                     <div className="space-y-2">
                       <h2 className="text-3xl font-black uppercase tracking-tight" style={{ color: COLOR_THEMES[game.winner].primary }}>
-                        {inOnline ? (iWon ? 'YOU WIN!' : `${winnerName || game.winner} WINS`) : `${game.winner} VICTORY!`}
+                        {inOnline ? (iWon ? 'YOU WIN!' : `${winnerName || game.winner} WINS`) : `${(game.mode === 'LOCAL' ? seatNames[game.winner] : undefined) ?? game.winner} ${game.mode === 'LOCAL' ? 'WINS!' : 'VICTORY!'}`}
                       </h2>
                       <p className="text-xs text-slate-400">
                         {inOnline
