@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.ludopro_nine.twa",
+      "sha256_cert_fingerprints": [
+        "88:7B:F1:7A:82:83:69:B5:70:43:D1:5C:5F:A8:A4:52:2A:00:06:C3:10:51:4C:FD:57:5E:42:A8:37:5F:44:BB"
+      ]
+    }
+  }
+]
