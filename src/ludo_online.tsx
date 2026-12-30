@@ -647,7 +647,7 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
           <div>
             <h3 className="text-lg font-black">{mode === 'verify' ? 'Confirm your email' : mode === 'forgot' ? 'Forgot your password?' : 'Choose a new password'}</h3>
             <p className="text-xs text-slate-400 mt-1">
-              {mode === 'verify' && 'Type the code we emailed you to finish creating your account.'}
+              {mode === 'verify' && 'Type the code we emailed you to finish creating your account. If your email shows a link instead of a code, tap that link, then come back here and sign in.'}
               {mode === 'forgot' && 'Enter your account email and we will send you a code to set a new password.'}
               {mode === 'reset' && 'Type the code from the email and pick a new password.'}
             </p>
