@@ -16,6 +16,7 @@ import { Avatar, OnlineHub, OnlineOverlays, fetchLeaderboard, fileToAvatar, useO
 import { Dice3D } from './dice3d';
 import { LOGICAL, getStaticBoard, drawToken, paletteOf } from './board_art';
 import { CoinStore } from './store';
+import { HomeScreen } from './home_screen';
 import { Playback } from './online_playback';
 import { ChatBody, ChatSheet, useChat } from './online_chat';
 import { useVoice } from './online_voice';
@@ -934,10 +935,10 @@ export default function App() {
   const navBtn = (screen: Screen, label: string, icon: React.ReactNode) => (
     <button
       onClick={() => setCurrentScreen(screen)}
-      className={`flex flex-col items-center gap-1 transition ${currentScreen === screen ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'}`}
+      className={`flex flex-col items-center gap-0.5 min-w-[58px] px-3 py-1.5 rounded-2xl transition ${currentScreen === screen ? 'text-violet-200 font-bold bg-violet-500/20 border border-violet-300/25' : 'text-slate-400 hover:text-slate-200 border border-transparent'}`}
     >
       {icon}
-      <span className="text-[10px]">{label}</span>
+      <span className="text-[11px]">{label}</span>
     </button>
   );
 
@@ -1088,16 +1089,14 @@ export default function App() {
   const progressPct = ((userProfile.xp % XP_PER_LEVEL) / XP_PER_LEVEL) * 100;
 
   return (
-    <div className="min-h-[100dvh] bg-slate-950 text-white font-sans flex flex-col justify-between overflow-x-hidden selection:bg-blue-500 selection:text-white">
+    <div className="min-h-[100dvh] bg-[#070621] text-white font-sans flex flex-col justify-between overflow-x-hidden selection:bg-blue-500 selection:text-white">
 
       <OnlineOverlays client={online} onOpenHub={() => setCurrentScreen('ONLINE')} />
 
       {/* Top Header Navigation Bar */}
-      <header className="sticky top-0 z-50 bg-slate-900/80 backdrop-blur-xl border-b border-slate-800 px-4 py-3 flex items-center justify-between">
+      <header className="sticky top-0 z-50 bg-[#0a0830]/85 backdrop-blur-xl border-b border-indigo-400/15 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3 cursor-pointer shrink-0" onClick={() => setCurrentScreen('DASHBOARD')}>
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-xl shadow-lg shadow-blue-500/30 border border-white/20">
-            L
-          </div>
+          <img src="/icon-192.png" alt="Ludo Master Pro" width={42} height={42} className="w-[42px] h-[42px] rounded-xl border border-violet-300/30 shadow-lg shadow-violet-600/30" />
           <div className="hidden sm:block">
             <h1 className="font-black tracking-tight text-base sm:text-lg leading-none whitespace-nowrap bg-gradient-to-r from-white via-slate-200 to-blue-400 bg-clip-text text-transparent">
               LUDO MASTER <span className="text-blue-500 text-xs px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20">PRO</span>
@@ -1110,7 +1109,7 @@ export default function App() {
           <button
             onClick={() => setCurrentScreen('SHOP')}
             aria-label="Open the coin shop"
-            className="flex items-center gap-1.5 bg-slate-800/80 pl-2.5 pr-1 py-1 rounded-full border border-slate-700 hover:border-amber-400/60 transition"
+            className="flex items-center gap-1.5 bg-indigo-950/70 pl-2.5 pr-1 py-1 rounded-full border border-indigo-300/25 hover:border-amber-400/60 transition"
           >
             <CoinsIcon />
             <span className="text-xs font-bold text-amber-400">
@@ -1119,7 +1118,7 @@ export default function App() {
             </span>
             <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center"><Plus size={13} strokeWidth={3} /></span>
           </button>
-          <div className="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-full border border-slate-700">
+          <div className="flex items-center gap-1.5 bg-indigo-950/70 px-2.5 py-1.5 rounded-full border border-indigo-300/25">
             <GemIcon />
             <span className="text-xs font-bold text-cyan-400">{userProfile.gems}</span>
           </div>
@@ -1131,7 +1130,7 @@ export default function App() {
               soundFX.muted = !next;
             }}
             aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+            className="p-2 rounded-full bg-indigo-950/70 border border-indigo-300/25 hover:bg-indigo-900 text-slate-200 transition"
           >
             {soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
           </button>
@@ -1149,112 +1148,19 @@ export default function App() {
       {/* Main Dynamic View Controller */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col justify-center items-center">
 
-        {/* ---------------- SCREEN 1: DASHBOARD HUB ---------------- */}
+        {/* ---------------- SCREEN 1: HOME ---------------- */}
         {currentScreen === 'DASHBOARD' && (
-          <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-5xl space-y-8">
-            <div className="relative rounded-3xl overflow-hidden bg-gradient-to-r from-blue-900/60 via-indigo-900/40 to-slate-900 border border-slate-800 p-6 sm:p-8 md:p-12 shadow-2xl flex flex-col md:flex-row items-center justify-between gap-8">
-              <div className="space-y-4 max-w-xl text-center md:text-left">
-                <span className="px-3 py-1 rounded-full text-xs font-black tracking-widest bg-blue-500/20 text-blue-400 border border-blue-500/30 uppercase">
-                  SEASON 4 IS LIVE
-                </span>
-                <h2 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight text-white leading-none">
-                  DOMINATE THE <br /><span className="bg-gradient-to-r from-blue-400 via-indigo-300 to-purple-400 bg-clip-text text-transparent">GLOBAL BOARD</span>
-                </h2>
-                <p className="text-slate-400 text-sm">
-                  Play real Ludo rules with smooth token movement, smart AI bots, private room codes, and customizable rule configurations.
-                </p>
-                <div className="flex flex-wrap gap-4 pt-2 justify-center md:justify-start">
-                  {matchInProgress && (
-                    <button
-                      onClick={() => { setPaused(false); setCurrentScreen('GAME'); }}
-                      className="px-6 sm:px-8 py-4 w-full sm:w-auto justify-center rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-emerald-500/25 hover:brightness-110 transition flex items-center gap-2"
-                    >
-                      <RotateCw size={18} /> Resume Match
-                    </button>
-                  )}
-                  <button
-                    onClick={openAiSetup}
-                    className="px-6 sm:px-8 py-4 w-full sm:w-auto justify-center rounded-2xl bg-gradient-to-r from-blue-500 to-indigo-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-blue-500/25 hover:brightness-110 transition flex items-center gap-2"
-                  >
-                    <Play size={18} fill="white" /> Computer Mode
-                  </button>
-                  <button
-                    onClick={() => setCurrentScreen('ONLINE')}
-                    className="px-6 sm:px-8 py-4 w-full sm:w-auto justify-center rounded-2xl bg-gradient-to-r from-fuchsia-600 to-purple-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-purple-500/25 hover:brightness-110 transition flex items-center gap-2"
-                  >
-                    <Globe size={18} /> Play Online
-                  </button>
-                  <button
-                    onClick={openLobby}
-                    className="px-6 sm:px-8 py-4 w-full sm:w-auto justify-center rounded-2xl bg-slate-800 border border-slate-700 font-bold text-sm uppercase tracking-wider hover:bg-slate-700 transition flex items-center gap-2"
-                  >
-                    <Users size={18} /> Pass & Play
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative hidden sm:flex w-48 h-48 items-center justify-center">
-                <div className="absolute inset-0 bg-blue-500/20 rounded-full blur-3xl animate-pulse" />
-                <motion.div animate={{ rotate: [0, 10, -10, 0] }} transition={{ repeat: Infinity, duration: 6 }} className="w-36 h-36 bg-gradient-to-tr from-blue-600 to-indigo-500 rounded-3xl border-4 border-white/20 p-4 shadow-2xl flex flex-col justify-between">
-                  <div className="flex justify-between"><div className="w-6 h-6 rounded-full bg-white shadow-inner" /><div className="w-6 h-6 rounded-full bg-white shadow-inner" /></div>
-                  <div className="flex justify-center"><div className="w-6 h-6 rounded-full bg-white shadow-inner" /></div>
-                  <div className="flex justify-between"><div className="w-6 h-6 rounded-full bg-white shadow-inner" /><div className="w-6 h-6 rounded-full bg-white shadow-inner" /></div>
-                </motion.div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4 flex flex-col">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center">
-                  <Bot size={24} />
-                </div>
-                <h3 className="font-bold text-lg">Computer Mode</h3>
-                <p className="text-xs text-slate-400 flex-1">Play against smart bots. Choose how many players, your colour and Easy, Medium, Hard or Expert.</p>
-                <button onClick={openAiSetup} className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-black text-xs uppercase tracking-wider hover:brightness-110 transition">
-                  Set up & play
-                </button>
-              </div>
-
-              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4 flex flex-col">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
-                  <Users size={24} />
-                </div>
-                <h3 className="font-bold text-lg">Pass & Play</h3>
-                <p className="text-xs text-slate-400 flex-1">2 to 4 friends on one phone. Everyone types a name and picks a colour.</p>
-                <button onClick={openLobby} className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-xs uppercase tracking-wider hover:brightness-110 transition">
-                  Set up & play
-                </button>
-              </div>
-
-              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4">
-                <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
-                  <Gift size={24} />
-                </div>
-                <h3 className="font-bold text-lg">Daily Lucky Wheel</h3>
-                <p className="text-xs text-slate-400">Spin the wheel once every 24 hours to collect free Coins, Gems, and XP bonuses.</p>
-                <button onClick={() => setCurrentScreen('DAILY_SPIN')} className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-xs uppercase tracking-wider hover:brightness-110 transition">
-                  {spinReady ? 'Spin Now' : `Next spin in ${remainingText}`}
-                </button>
-              </div>
-            </div>
-
-            <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-purple-900/40 to-slate-900 border border-purple-500/20 flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
-              <div className="flex items-center gap-4 min-w-0">
-                <div className="w-12 h-12 shrink-0 rounded-2xl bg-purple-500/10 text-purple-300 flex items-center justify-center"><Globe size={24} /></div>
-                <div className="min-w-0">
-                  <h3 className="font-bold text-lg">Online Rooms, Friends & Bet Challenges</h3>
-                  <p className="text-xs text-slate-400">
-                    {online.social
-                      ? `Signed in as ${online.social.me.username} · ${online.social.players.length} other player${online.social.players.length === 1 ? '' : 's'} online`
-                      : 'Add friends, see who is online, and challenge anyone for 500, 1,000, 1,500 coins or more.'}
-                  </p>
-                </div>
-              </div>
-              <button onClick={() => setCurrentScreen('ONLINE')} className="w-full sm:w-auto px-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 font-bold text-xs uppercase tracking-wider transition shrink-0">
-                Open online
-              </button>
-            </div>
-          </motion.div>
+          <HomeScreen
+            matchInProgress={matchInProgress}
+            onResume={() => { setPaused(false); setCurrentScreen('GAME'); }}
+            onPlayOnline={() => setCurrentScreen('ONLINE')}
+            onPassPlay={openLobby}
+            onComputer={openAiSetup}
+            onWheel={() => setCurrentScreen('DAILY_SPIN')}
+            spinLabel={spinReady ? 'Spin now' : `Next spin in ${remainingText}`}
+            signedIn={!!online.social}
+            onlineLine={online.social ? `Signed in as ${online.social.me.username} · ${online.social.players.length} other player${online.social.players.length === 1 ? '' : 's'} online` : ''}
+          />
         )}
 
         {/* ---------------- SCREEN 2: GAME LOBBY & HOUSE RULES ---------------- */}
@@ -1936,7 +1842,7 @@ export default function App() {
       </main>
 
       {/* Bottom Floating Navigation Toolbar */}
-      <footer className={`sticky bottom-0 z-40 bg-slate-900/90 backdrop-blur-xl border-t border-slate-800 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${currentScreen === 'GAME' ? 'hidden md:block' : ''}`}>
+      <footer className={`sticky bottom-0 z-40 bg-[#0a0830]/92 backdrop-blur-xl border-t border-indigo-400/20 rounded-t-3xl px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${currentScreen === 'GAME' ? 'hidden md:block' : ''}`}>
         <div className="max-w-md mx-auto flex items-center justify-around">
           {navBtn('DASHBOARD', 'Home', <LayoutGrid size={18} />)}
           {navBtn('ONLINE', 'Online', <Globe size={18} />)}
