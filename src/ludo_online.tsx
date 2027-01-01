@@ -1025,6 +1025,7 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                     <button onClick={() => void shareRoom(room.code, 'share', client.notify)} className={`${btn} bg-slate-800 hover:bg-slate-700 flex items-center gap-1.5`}><Share2 size={14} /> Share link</button>
                   </div>
                 )}
+                {!room.inMatch && <p className="text-[11px] text-slate-500">Send the code or link to your friends. They join with one tap.</p>}
               </div>
 
               <div className="space-y-2">
@@ -1039,6 +1040,33 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                 ))}
               </div>
 
+              {!room.inMatch && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-300">Invite friends</h3>
+                  {social.friends.length === 0 ? (
+                    <p className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-400">
+                      Tap <b className="text-emerald-400">WhatsApp</b> or <b className="text-slate-200">Share link</b> above and send it to your friend. They tap the link and join this room by themselves.
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {[...social.friends].sort((x, y) => Number(y.online && y.status === 'idle') - Number(x.online && x.status === 'idle')).map(f => {
+                        const free = f.online && f.status === 'idle';
+                        return (
+                          <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                            <Avatar id={f.id} name={f.username} av={f.av} size={32} />
+                            <div className="flex-1 min-w-0">
+                              <p className="font-bold text-sm truncate">{f.username}</p>
+                              <p className="text-[11px] text-slate-500">{!f.online ? 'Offline: send the WhatsApp link above' : free ? 'Online' : 'Busy right now'}</p>
+                            </div>
+                            <button onClick={() => client.inviteToRoom(f.id)} disabled={!free || room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {!room.inMatch && roomChat && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-bold text-slate-300">Room chat</h3>
@@ -1046,26 +1074,7 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                 </div>
               )}
 
-              {!room.inMatch && social.friends.length > 0 && (
-                <div className="space-y-2">
-                  <h3 className="text-sm font-bold text-slate-300">Invite friends</h3>
-                  {[...social.friends].sort((x, y) => Number(y.online && y.status === 'idle') - Number(x.online && x.status === 'idle')).map(f => {
-                    const free = f.online && f.status === 'idle';
-                    return (
-                      <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
-                        <Avatar id={f.id} name={f.username} av={f.av} size={32} />
-                        <div className="flex-1 min-w-0">
-                          <p className="font-bold text-sm truncate">{f.username}</p>
-                          <p className="text-[11px] text-slate-500">{!f.online ? 'Offline: send the WhatsApp link above' : free ? 'Online' : 'Busy right now'}</p>
-                        </div>
-                        <button onClick={() => client.inviteToRoom(f.id)} disabled={!free || room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex gap-2">
+              <div className="flex gap-2 sticky bottom-[76px] z-10 bg-slate-900/95 backdrop-blur pt-2 pb-1 -mx-1 px-1 rounded-2xl">
                 {room.inMatch ? (
                   <button onClick={onOpenMatch} className="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-xs uppercase tracking-wider">Return to match</button>
                 ) : (

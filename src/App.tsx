@@ -637,7 +637,9 @@ export default function App() {
     setCurrentScreen('GAME');
   };
 
-  const openLobby = () => setCurrentScreen('LOBBY');
+  const [lobbyMode, setLobbyMode] = useState<'AI' | 'LOCAL'>('LOCAL'); // which set-up the LOBBY screen shows
+  const openLobby = () => { setLobbyMode('LOCAL'); setCurrentScreen('LOBBY'); };
+  const openAiSetup = () => { setLobbyMode('AI'); setCurrentScreen('LOBBY'); };
 
   /* ---------- pause: button, Escape key, leaving the screen, switching apps/tabs ---------- */
   useEffect(() => {
@@ -1171,10 +1173,10 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    onClick={() => initNewMatch('AI', aiDifficulty, aiPlayerCount)}
+                    onClick={openAiSetup}
                     className="px-6 sm:px-8 py-4 w-full sm:w-auto justify-center rounded-2xl bg-gradient-to-r from-blue-500 to-indigo-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-blue-500/25 hover:brightness-110 transition flex items-center gap-2"
                   >
-                    <Play size={18} fill="white" /> Quick AI Match
+                    <Play size={18} fill="white" /> Computer Mode
                   </button>
                   <button
                     onClick={() => setCurrentScreen('ONLINE')}
@@ -1202,77 +1204,25 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4">
+              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4 flex flex-col">
                 <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center">
                   <Bot size={24} />
                 </div>
-                <h3 className="font-bold text-lg">Computer Challenge</h3>
-                <p className="text-xs text-slate-400">Test your skills against 4 difficulty levels, from Easy to Expert AI.</p>
-                <div className="flex gap-2">
-                  {(['easy', 'medium', 'hard', 'expert'] as Difficulty[]).map(diff => (
-                    <button
-                      key={diff}
-                      onClick={() => setAiDifficulty(diff)}
-                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase transition ${
-                        aiDifficulty === diff ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {diff}
-                    </button>
-                  ))}
-                </div>
-                <div className="space-y-2">
-                  <div className="flex gap-2">
-                    {[2, 3, 4].map(num => (
-                      <button
-                        key={num}
-                        onClick={() => setAiPlayerCount(num)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-black transition ${
-                          aiPlayerCount === num ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {num} Players
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-[11px] text-slate-500">You + {aiPlayerCount - 1} bot{aiPlayerCount - 1 > 1 ? 's' : ''}</p>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Your colour</p>
-                  <ColorPicker value={aiColor} onPick={setAiColor} />
-                </div>
-                <button onClick={() => initNewMatch('AI', aiDifficulty, aiPlayerCount)} className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-xs uppercase tracking-wider transition">
-                  Start Game
+                <h3 className="font-bold text-lg">Computer Mode</h3>
+                <p className="text-xs text-slate-400 flex-1">Play against smart bots. Choose how many players, your colour and Easy, Medium, Hard or Expert.</p>
+                <button onClick={openAiSetup} className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-black text-xs uppercase tracking-wider hover:brightness-110 transition">
+                  Set up & play
                 </button>
               </div>
 
-              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4">
+              <div className="p-6 rounded-3xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 transition space-y-4 flex flex-col">
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
                   <Users size={24} />
                 </div>
-                <h3 className="font-bold text-lg">Pass & Play (Local)</h3>
-                <p className="text-xs text-slate-400">Play locally on a single device with 2, 3, or 4 friends or family members.</p>
-                <div className="flex gap-2">
-                  {[2, 3, 4].map(num => (
-                    <button
-                      key={num}
-                      onClick={() => setPlayerCount(num)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-black transition ${
-                        playerCount === num ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {num} Players
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5" aria-label="Colours of the players">
-                  {seatSetup.slice(0, playerCount).map(r => (
-                    <span key={r.color} className="w-5 h-5 rounded-full" style={{ background: COLOR_THEMES[r.color].primary }} />
-                  ))}
-                  <span className="text-[11px] text-slate-500 ml-1">Pick names and colours next</span>
-                </div>
-                <button onClick={openLobby} className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-xs uppercase tracking-wider transition">
-                  Choose Players & Start
+                <h3 className="font-bold text-lg">Pass & Play</h3>
+                <p className="text-xs text-slate-400 flex-1">2 to 4 friends on one phone. Everyone types a name and picks a colour.</p>
+                <button onClick={openLobby} className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 font-black text-xs uppercase tracking-wider hover:brightness-110 transition">
+                  Set up & play
                 </button>
               </div>
 
@@ -1311,12 +1261,52 @@ export default function App() {
         {currentScreen === 'LOBBY' && (
           <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 space-y-6">
             <div className="flex justify-between items-center">
-              <h2 className="text-2xl font-black">Pass & Play: Players & Rules</h2>
+              <h2 className="text-2xl font-black">{lobbyMode === 'AI' ? 'Computer Mode' : 'Pass & Play'}</h2>
               <button onClick={() => setCurrentScreen('DASHBOARD')} aria-label="Back" className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400">
                 <ArrowLeft size={18} />
               </button>
             </div>
 
+            {lobbyMode === 'AI' ? (
+              <>
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-300">How many players?</h3>
+                  <div className="flex gap-2">
+                    {[2, 3, 4].map(num => (
+                      <button
+                        key={num}
+                        onClick={() => setAiPlayerCount(num)}
+                        className={`flex-1 py-2.5 rounded-lg text-xs font-black transition ${aiPlayerCount === num ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}`}
+                      >
+                        {num} Players
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-slate-500">You + {aiPlayerCount - 1} bot{aiPlayerCount - 1 > 1 ? 's' : ''}</p>
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-300">Your colour</h3>
+                  <ColorPicker value={aiColor} onPick={setAiColor} />
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-300">Difficulty</h3>
+                  <div className="grid grid-cols-4 gap-2">
+                    {(['easy', 'medium', 'hard', 'expert'] as Difficulty[]).map(diff => (
+                      <button
+                        key={diff}
+                        onClick={() => setAiDifficulty(diff)}
+                        className={`py-2.5 rounded-lg text-[11px] font-black uppercase transition ${aiDifficulty === diff ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-400'}`}
+                      >
+                        {diff}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
             <div className="space-y-3">
               <h3 className="text-sm font-bold text-slate-300">Players</h3>
               <div className="flex gap-2">
@@ -1355,6 +1345,9 @@ export default function App() {
               </div>
             </div>
 
+              </>
+            )}
+
             <div className="space-y-4">
               <h3 className="text-sm font-bold text-slate-300">Custom House Rules Config</h3>
               <div className="space-y-3">
@@ -1389,10 +1382,10 @@ export default function App() {
             </div>
 
             <button
-              onClick={() => initNewMatch('LOCAL', aiDifficulty, playerCount)}
+              onClick={() => (lobbyMode === 'AI' ? initNewMatch('AI', aiDifficulty, aiPlayerCount) : initNewMatch('LOCAL', aiDifficulty, playerCount))}
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-blue-500/25 hover:brightness-110 transition"
             >
-              Launch Match Now
+              Play Match
             </button>
           </motion.div>
         )}
@@ -1403,7 +1396,7 @@ export default function App() {
             client={online}
             onOpenMatch={() => setCurrentScreen('GAME')}
             roomChat={online.room && !online.room.inMatch && account ? (
-              <ChatBody chat={roomChat} myId={account.id} people={online.room.players.map(p => ({ id: p.id, username: p.username }))} heightClass="h-44" />
+              <ChatBody chat={roomChat} myId={account.id} people={online.room.players.map(p => ({ id: p.id, username: p.username }))} heightClass="h-24" />
             ) : null}
           />
         )}
