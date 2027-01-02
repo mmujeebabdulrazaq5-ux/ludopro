@@ -9,7 +9,7 @@
 -- Nothing can be changed directly from the browser: every action goes through the functions
 -- below, which check who is calling, so coins and dice cannot be faked.
 --
--- ALSO DO (once, in the dashboard): Authentication > Sign In / Providers > Email > turn OFF "Confirm email".
+-- ALSO DO (once, in the dashboard): set up custom SMTP, then Authentication > Sign In / Providers > Email > turn ON "Confirm email" (see README step 3).
 -- (Supabase's built-in mailer only sends to your own team and only 2 mails/hour, so players could not sign up.)
 -- =====================================================================================
 
@@ -901,94 +901,319 @@ begin
   end if;
 end $$;
 
--- make the new functions visible to the API right away
-notify pgrst, 'reload schema';
+-- =====================================================================================
+-- COIN SHOP (real money, manual approval)
+-- A player pays the real PKR price by JazzCash / Easypaisa / bank transfer, then sends the transaction ID
+-- from the app. An ADMIN approves the order (in the app: Shop > Admin) and the coins are added to the wallet.
+--
+-- Make yourself admin ONCE (SQL Editor), using your in-game username:
+--     insert into public.admins (user_id) select id from public.profiles where lower(username) = lower('YourName')
+--     on conflict do nothing;
+-- =====================================================================================
+create table if not exists public.admins (user_id uuid primary key references public.profiles(id) on delete cascade);
 
--- ------------------------------------------------------------------ PKR Coin Purchase Orders (Live Supabase + Auto-Credit on Approval)
-create table if not exists public.coin_orders (
-  id             uuid primary key default gen_random_uuid(),
-  order_ref      text unique not null,
-  user_id        uuid not null references public.profiles(id) on delete cascade,
-  pack_id        text not null,
-  coins          integer not null check (coins > 0),
-  price_pkr      integer not null check (price_pkr > 0),
-  method         text not null,                              -- jazzcash | easypaisa | sadapay | card
-  account_ref    text not null default '',                   -- player mobile number or masked card
-  transaction_id text not null default '',                   -- optional TID / receipt reference
-  status         text not null default 'pending',            -- pending | paid | rejected
-  created_at     timestamptz not null default now(),
-  paid_at        timestamptz
+create table if not exists public.shop_coin_packs (
+  id         text primary key,
+  coins      integer not null check (coins > 0),
+  price_pkr  integer not null check (price_pkr > 0),
+  active     boolean not null default true
 );
-alter table public.coin_orders add column if not exists account_ref text not null default '';
-alter table public.coin_orders add column if not exists transaction_id text not null default '';
+-- Keep these in step with COIN_PACKS in src/store.tsx (the server price is the one that counts).
+insert into public.shop_coin_packs (id, coins, price_pkr) values
+  ('starter',   5000,    100),
+  ('regular',  12000,    200),
+  ('plus',     35000,    500),
+  ('pro',      80000,   1000),
+  ('mega',    200000,   2000),
+  ('legend',  550000,   5000)
+on conflict (id) do update set coins = excluded.coins, price_pkr = excluded.price_pkr;
 
-alter table public.coin_orders enable row level security;
-drop policy if exists p_coin_orders_self on public.coin_orders;
-create policy p_coin_orders_self on public.coin_orders for select to authenticated using (user_id = auth.uid());
-grant select on public.coin_orders to authenticated;
+create table if not exists public.shop_coin_orders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references public.profiles(id) on delete cascade,
+  pack_id     text not null references public.shop_coin_packs(id),
+  coins       integer not null,
+  price_pkr   integer not null,
+  method      text not null check (method in ('jazzcash','easypaisa','bank')),
+  trx_id      text not null,
+  sender_phone text not null,
+  status      text not null default 'pending' check (status in ('pending','approved','rejected')),
+  created_at  timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by uuid
+);
+create unique index if not exists shop_coin_orders_trx_key on public.shop_coin_orders (method, upper(trx_id));
+create index if not exists shop_coin_orders_user_idx on public.shop_coin_orders (user_id, created_at desc);
+alter table public.admins      enable row level security;
+alter table public.shop_coin_packs  enable row level security;
+alter table public.shop_coin_orders enable row level security;   -- no policies: only the functions below can touch them
 
--- Create a verified coin order from the signed-in player
-create or replace function public.create_coin_order(
-  p_pack_id text,
-  p_method text,
-  p_account_ref text,
-  p_tx_id text default ''
-) returns jsonb
+create or replace function public._is_admin(p_user uuid) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from admins where user_id = p_user) $$;
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select _is_admin(auth.uid()) $$;
+
+create or replace function public.place_coin_order(p_pack text, p_method text, p_trx text, p_phone text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); pk shop_coin_packs; trx text := upper(btrim(coalesce(p_trx, ''))); ph text := regexp_replace(coalesce(p_phone, ''), '[^0-9+]', '', 'g');
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  select * into pk from shop_coin_packs where id = p_pack and active;
+  if not found then raise exception 'That coin pack does not exist.'; end if;
+  if p_method not in ('jazzcash','easypaisa','bank') then raise exception 'Choose how you paid.'; end if;
+  if trx !~ '^[A-Z0-9]{6,32}$' then raise exception 'Enter the transaction ID exactly as in your payment SMS (6-32 letters/numbers).'; end if;
+  if length(ph) < 10 or length(ph) > 15 then raise exception 'Enter the phone number you paid from.'; end if;
+  if (select count(*) from shop_coin_orders where user_id = me and status = 'pending') >= 3 then
+    raise exception 'You already have 3 orders waiting for approval. Please wait for them to be checked.';
+  end if;
+  begin
+    insert into shop_coin_orders (user_id, pack_id, coins, price_pkr, method, trx_id, sender_phone)
+    values (me, pk.id, pk.coins, pk.price_pkr, p_method, trx, ph);
+  exception when unique_violation then
+    raise exception 'That transaction ID was already submitted.';
+  end;
+  return 'Order sent. Your ' || pk.coins || ' coins will be added after the payment is checked (usually a few minutes).';
+end $$;
+
+create or replace function public.my_coin_orders() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'coins', coins, 'price', price_pkr, 'method', method,
+           'trx', trx_id, 'status', status, 'at', created_at) order by created_at desc), '[]'::jsonb)
+  from (select * from shop_coin_orders where user_id = auth.uid() order by created_at desc limit 20) t $$;
+
+create or replace function public.admin_coin_orders() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  if not _is_admin(auth.uid()) then raise exception 'Admins only.'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', o.id, 'user', p.username, 'coins', o.coins, 'price', o.price_pkr,
+           'method', o.method, 'trx', o.trx_id, 'phone', o.sender_phone, 'status', o.status, 'at', o.created_at)
+           order by (o.status = 'pending') desc, o.created_at desc)
+         from (select * from shop_coin_orders order by (status = 'pending') desc, created_at desc limit 60) o
+         join profiles p on p.id = o.user_id), '[]'::jsonb);
+end $$;
+
+create or replace function public.admin_review_order(p_order uuid, p_approve boolean) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); o shop_coin_orders;
+begin
+  if not _is_admin(me) then raise exception 'Admins only.'; end if;
+  select * into o from shop_coin_orders where id = p_order for update;
+  if not found then raise exception 'Order not found.'; end if;
+  if o.status <> 'pending' then raise exception 'This order was already checked.'; end if;
+  update shop_coin_orders set status = case when p_approve then 'approved' else 'rejected' end, reviewed_at = now(), reviewed_by = me where id = o.id;
+  if p_approve then update profiles set coins = coins + o.coins where id = o.user_id; end if;
+  return case when p_approve then 'Approved: ' || o.coins || ' coins added.' else 'Order rejected.' end;
+end $$;
+
+-- spend coins on shop skins (a player can only ever lower their own balance here)
+create or replace function public.spend_coins(p_amount int) returns int
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); bal int;
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if p_amount is null or p_amount <= 0 or p_amount > 1000000 then raise exception 'Invalid amount.'; end if;
+  update profiles set coins = coins - p_amount where id = me and coins >= p_amount returning coins into bal;
+  if not found then raise exception 'Not enough coins.'; end if;
+  return bal;
+end $$;
+
+-- daily lucky wheel for signed-in players: the server picks the prize and pays coins into the wallet
+-- (8 coin prizes; the order and chances must match WHEEL_REWARDS in src/App.tsx)
+alter table public.profiles add column if not exists last_spin_at timestamptz;
+create or replace function public.spin_wheel() returns int
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_uid   uuid := auth.uid();
-  v_coins int;
-  v_pkr   int;
-  v_ref   text;
+  me uuid := auth.uid();
+  amounts int[] := array[50, 200, 0, 500, 100, 1000, 300, 400];   -- same order as WHEEL_REWARDS in src/App.tsx
+  weights int[] := array[25, 18, 10, 4, 25, 2, 10, 6];            -- chance in % (they add up to 100)
+  roll numeric := random() * 100;
+  acc numeric := 0;
+  idx int := 0;
+  i int;
 begin
-  if v_uid is null then
-    raise exception 'Please sign in to your online account first.';
-  end if;
-
-  if p_method not in ('jazzcash', 'easypaisa', 'sadapay', 'card') then
-    raise exception 'Unsupported payment method.';
-  end if;
-
-  case p_pack_id
-    when 'pkr-1000'  then v_coins := 1000;  v_pkr := 300;
-    when 'pkr-2500'  then v_coins := 2500;  v_pkr := 700;
-    when 'pkr-5000'  then v_coins := 5000;  v_pkr := 1350;
-    when 'pkr-10000' then v_coins := 10000; v_pkr := 2500;
-    when 'pkr-25000' then v_coins := 25000; v_pkr := 6000;
-    when 'pkr-50000' then v_coins := 50000; v_pkr := 11000;
-    else raise exception 'Invalid coin pack.';
-  end case;
-
-  v_ref := 'LMP-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
-
-  insert into public.coin_orders (order_ref, user_id, pack_id, coins, price_pkr, method, account_ref, transaction_id, status)
-  values (v_ref, v_uid, p_pack_id, v_coins, v_pkr, p_method, left(trim(coalesce(p_account_ref, '')), 64), left(trim(coalesce(p_tx_id, '')), 64), 'pending');
-
-  return jsonb_build_object(
-    'order_ref', v_ref,
-    'pack_id', p_pack_id,
-    'coins', v_coins,
-    'price_pkr', v_pkr,
-    'method', p_method,
-    'status', 'pending'
-  );
+  if me is null then raise exception 'Please sign in first.'; end if;
+  for i in 1..8 loop
+    acc := acc + weights[i];
+    if roll < acc then idx := i - 1; exit; end if;
+  end loop;
+  update profiles
+     set last_spin_at = now(), coins = coins + amounts[idx + 1]
+   where id = me and (last_spin_at is null or last_spin_at < now() - interval '24 hours');
+  if not found then raise exception 'You already spun today. Come back later.'; end if;
+  return idx;
 end $$;
 
-grant execute on function public.create_coin_order(text, text, text, text) to authenticated;
+revoke all on public.admins, public.shop_coin_packs, public.shop_coin_orders from anon, authenticated;
+revoke execute on function public._is_admin(uuid) from public, anon, authenticated;
+grant execute on function public.is_admin(), public.place_coin_order(text, text, text, text), public.my_coin_orders(),
+  public.admin_coin_orders(), public.admin_review_order(uuid, boolean), public.spend_coins(int), public.spin_wheel() to authenticated;
 
--- Auto-credit player's online coins when admin changes status from 'pending' to 'paid' in Supabase Table Editor
-create or replace function public.trg_credit_paid_coin_order() returns trigger
+-- =====================================================================================
+-- AUTO CONFIRM: your phone forwards the JazzCash / Easypaisa "money received" SMS to this function.
+-- An order is approved when the SMS contains BOTH the order's transaction ID and its exact price.
+-- Run this whole file once in the Supabase SQL Editor (safe to re-run).
+-- Then set your secret (pick 20+ random letters/numbers):
+--     insert into public.shop_settings (key, value) values ('sms_secret', 'PUT-A-LONG-RANDOM-SECRET-HERE')
+--     on conflict (key) do update set value = excluded.value;
+-- =====================================================================================
+create table if not exists public.shop_settings (key text primary key, value text not null);
+create table if not exists public.shop_sms_inbox (
+  id          bigint generated always as identity primary key,
+  received_at timestamptz not null default now(),
+  body        text not null,
+  used        boolean not null default false
+);
+alter table public.shop_settings enable row level security;
+alter table public.shop_sms_inbox enable row level security;
+revoke all on public.shop_settings, public.shop_sms_inbox from anon, authenticated;
+
+-- does this SMS mention that transaction ID and that exact amount?
+create or replace function public._sms_matches(p_body text, p_trx text, p_price int) returns boolean
+language sql immutable set search_path = public, pg_temp as $$
+  select upper(p_body) like '%' || upper(p_trx) || '%'
+     and replace(p_body, ',', '') ~ ('(^|[^0-9])' || p_price::text || '(\.0+)?([^0-9]|$)')
+$$;
+
+create or replace function public._approve_order(p_order uuid, p_by uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare o shop_coin_orders;
+begin
+  update shop_coin_orders set status = 'approved', reviewed_at = now(), reviewed_by = p_by
+   where id = p_order and status = 'pending' returning * into o;
+  if not found then return false; end if;
+  update profiles set coins = coins + o.coins where id = o.user_id;
+  return true;
+end $$;
+
+-- look for a not-yet-used SMS (last 3 days) that proves this order was paid
+create or replace function public._auto_confirm_order(p_order uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare o shop_coin_orders; m bigint;
+begin
+  select * into o from shop_coin_orders where id = p_order and status = 'pending';
+  if not found then return false; end if;
+  select id into m from shop_sms_inbox
+   where not used and received_at > now() - interval '3 days' and _sms_matches(body, o.trx_id, o.price_pkr)
+   order by id limit 1 for update skip locked;
+  if m is null then return false; end if;
+  update shop_sms_inbox set used = true where id = m;
+  return _approve_order(o.id, null);
+end $$;
+
+-- called by the SMS-forwarder app on your phone
+create or replace function public.sms_confirm(p_secret text, p_body text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare sec text; r record; n int := 0;
+begin
+  select value into sec from shop_settings where key = 'sms_secret';
+  if sec is null or length(sec) < 16 or p_secret is distinct from sec then raise exception 'forbidden'; end if;
+  delete from shop_sms_inbox where received_at < now() - interval '14 days';
+  insert into shop_sms_inbox (body) values (left(coalesce(p_body, ''), 600));
+  for r in select id from shop_coin_orders where status = 'pending' and created_at > now() - interval '3 days' loop
+    if _auto_confirm_order(r.id) then n := n + 1; end if;
+  end loop;
+  return 'ok, approved ' || n;
+end $$;
+
+-- when a player sends an order, check at once whether the SMS already arrived
+create or replace function public.place_coin_order(p_pack text, p_method text, p_trx text, p_phone text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); pk shop_coin_packs; new_id uuid; trx text := upper(btrim(coalesce(p_trx, ''))); ph text := regexp_replace(coalesce(p_phone, ''), '[^0-9+]', '', 'g');
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  select * into pk from shop_coin_packs where id = p_pack and active;
+  if not found then raise exception 'That coin pack does not exist.'; end if;
+  if p_method not in ('jazzcash','easypaisa','bank') then raise exception 'Choose how you paid.'; end if;
+  if trx !~ '^[A-Z0-9]{6,32}$' then raise exception 'Enter the transaction ID exactly as in your payment SMS (6-32 letters/numbers).'; end if;
+  if length(ph) < 10 or length(ph) > 15 then raise exception 'Enter the phone number you paid from.'; end if;
+  if (select count(*) from shop_coin_orders where user_id = me and status = 'pending') >= 3 then
+    raise exception 'You already have 3 orders waiting for approval. Please wait for them to be checked.';
+  end if;
+  begin
+    insert into shop_coin_orders (user_id, pack_id, coins, price_pkr, method, trx_id, sender_phone)
+    values (me, pk.id, pk.coins, pk.price_pkr, p_method, trx, ph) returning id into new_id;
+  exception when unique_violation then
+    raise exception 'That transaction ID was already submitted.';
+  end;
+  if _auto_confirm_order(new_id) then
+    return 'Payment confirmed! ' || pk.coins || ' coins were added to your wallet.';
+  end if;
+  return 'Order sent. Your ' || pk.coins || ' coins are added automatically as soon as your payment arrives (usually within a minute).';
+end $$;
+
+revoke execute on function public._sms_matches(text, text, int), public._approve_order(uuid, uuid), public._auto_confirm_order(uuid) from public, anon, authenticated;
+grant execute on function public.sms_confirm(text, text) to anon, authenticated;
+notify pgrst, 'reload schema';
+
+-- =====================================================================================
+-- QUICK MATCH: play a bet match against a random online player (same bet), no friend needed.
+-- Run this whole file once in the Supabase SQL Editor (safe to re-run).
+-- =====================================================================================
+create table if not exists public.match_queue (
+  user_id   uuid primary key references public.profiles(id) on delete cascade,
+  bet       integer not null,
+  joined_at timestamptz not null default now(),
+  last_ping timestamptz not null default now()
+);
+alter table public.match_queue enable row level security;     -- no policies: only the functions below touch it
+revoke all on public.match_queue from anon, authenticated;
+
+-- Called when you tap "Find opponent" and then again every few seconds while you wait.
+-- Returns 'matched' (a match now exists, the app opens it) or 'waiting'.
+create or replace function public.find_match(p_bet int) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me uuid := auth.uid(); opp uuid; v_users uuid[]; v_match uuid; ca int; cb int;
+begin
+  if me is null then raise exception 'Please sign in first.'; end if;
+  if p_bet not in (500, 1000, 1500, 2000, 2500, 3000, 5000) then raise exception 'Invalid bet.'; end if;
+  perform _abort_stale(me);
+  if _status_of(me) = 'in_match' then delete from match_queue where user_id = me; return 'matched'; end if;
+  if _status_of(me) <> 'idle' then raise exception 'Finish your current room or match first.'; end if;
+  if (select coins from profiles where id = me) < p_bet then raise exception 'You need % coins for this bet.', p_bet; end if;
+
+  delete from match_queue where last_ping < now() - interval '25 seconds';
+
+  -- take the player who has waited longest with the same bet
+  select q.user_id into opp from match_queue q
+   where q.bet = p_bet and q.user_id <> me and _is_online(q.user_id) and _status_of(q.user_id) = 'idle'
+   order by q.joined_at limit 1 for update skip locked;
+
+  if opp is not null then
+    perform 1 from profiles where id in (me, opp) order by id for update;   -- lock both wallets in a fixed order
+    select coins into ca from profiles where id = me;
+    select coins into cb from profiles where id = opp;
+    if cb < p_bet then
+      delete from match_queue where user_id = opp;                           -- he can no longer afford it
+    elsif ca >= p_bet then
+      update profiles set coins = coins - p_bet where id in (me, opp);
+      v_users := case when ludo_roll_die() % 2 = 0 then array[opp, me] else array[me, opp] end;
+      v_match := _create_match('random', v_users, p_bet, null);
+      delete from match_queue where user_id in (me, opp);
+      return 'matched';
+    end if;
+  end if;
+
+  insert into match_queue (user_id, bet) values (me, p_bet)
+  on conflict (user_id) do update
+    set last_ping = now(),
+        bet = excluded.bet,
+        joined_at = case when match_queue.bet = excluded.bet then match_queue.joined_at else now() end;
+  return 'waiting';
+end $$;
+
+create or replace function public.cancel_find_match() returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
-  if old.status <> 'paid' and new.status = 'paid' then
-    new.paid_at := coalesce(new.paid_at, now());
-    update public.profiles set coins = coins + new.coins where id = new.user_id;
-  end if;
-  return new;
+  if auth.uid() is null then raise exception 'Please sign in first.'; end if;
+  delete from match_queue where user_id = auth.uid();
 end $$;
 
-drop trigger if exists on_coin_order_paid on public.coin_orders;
-create trigger on_coin_order_paid before update on public.coin_orders
-  for each row execute function public.trg_credit_paid_coin_order();
+revoke execute on function public.find_match(int), public.cancel_find_match() from public, anon;
+grant execute on function public.find_match(int), public.cancel_find_match() to authenticated;
+notify pgrst, 'reload schema';
 
+-- make the new functions visible to the API right away
 notify pgrst, 'reload schema';

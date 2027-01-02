@@ -16,6 +16,7 @@ import { LOGICAL, getStaticBoard, drawToken, paletteOf } from './board_art';
 import { CoinStore } from './store';
 import { HomeScreen } from './home_screen';
 import { SettingsSheet } from './settings_sheet';
+import { SetupScreen, WheelScreen } from './neon_screens';
 import { loadSettings, saveSettings } from './settings';
 import type { Settings } from './settings';
 import { music } from './music';
@@ -454,14 +455,27 @@ const SkinPreview: React.FC<{ item: ShopItem }> = ({ item }) => {
   );
 };
 
-interface WheelReward { type: 'coins' | 'gems' | 'xp'; amount: number; label: string }
+interface WheelReward { amount: number; label: string; weight: number }
+// The order and the weights must match spin_wheel() in supabase/schema.sql (index 0 to 7).
 const WHEEL_REWARDS: WheelReward[] = [
-  { type: 'coins', amount: 250, label: '250 COINS' },
-  { type: 'gems', amount: 25, label: '25 GEMS' },
-  { type: 'coins', amount: 1000, label: '1,000 COINS' },
-  { type: 'xp', amount: 100, label: '100 XP' }
+  { amount: 50, label: '50', weight: 25 },
+  { amount: 200, label: '200', weight: 18 },
+  { amount: 0, label: '0', weight: 10 },
+  { amount: 500, label: '500', weight: 4 },
+  { amount: 100, label: '100', weight: 25 },
+  { amount: 1000, label: '1000', weight: 2 },
+  { amount: 300, label: '300', weight: 10 },
+  { amount: 400, label: '400', weight: 6 }
 ];
-const WHEEL_COLORS = ['#3B82F6', '#6366F1', '#A855F7', '#06B6D4'];
+function pickWheelIndex(): number {
+  const total = WHEEL_REWARDS.reduce((t, r) => t + r.weight, 0);
+  let roll = Math.random() * total;
+  for (let i = 0; i < WHEEL_REWARDS.length; i++) {
+    roll -= WHEEL_REWARDS[i].weight;
+    if (roll < 0) return i;
+  }
+  return 0;
+}
 const SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const OPPOSITE: Record<Color, Color> = { red: 'yellow', yellow: 'red', green: 'blue', blue: 'green' };
 const byBoardOrder = (colors: Color[]) => ALL_COLORS.filter(c => colors.includes(c));
@@ -472,30 +486,6 @@ function aiSeats(count: number, mine: Color): Color[] {
   const drop: Color = mine === 'blue' ? 'green' : 'blue';
   return ALL_COLORS.filter(c => c !== drop);
 }
-
-/** a row of four colour buttons */
-const ColorPicker: React.FC<{ value: Color; onPick: (c: Color) => void; size?: 'sm' | 'md' }> = ({ value, onPick, size = 'md' }) => (
-  <div className="flex gap-1.5" role="radiogroup" aria-label="Choose a colour">
-    {ALL_COLORS.map(c => {
-      const t = COLOR_THEMES[c];
-      const on = value === c;
-      return (
-        <button
-          key={c}
-          type="button"
-          role="radio"
-          aria-checked={on}
-          aria-label={c}
-          onClick={() => onPick(c)}
-          className={`${size === 'sm' ? 'w-8 h-8' : 'w-10 h-10'} rounded-full flex items-center justify-center transition ${on ? 'scale-110 ring-2 ring-white' : 'opacity-70 hover:opacity-100'}`}
-          style={{ background: `radial-gradient(circle at 35% 30%, ${t.light}, ${t.primary} 60%, ${t.secondary})`, boxShadow: on ? `0 0 14px ${t.primary}` : 'none' }}
-        >
-          {on && <Check size={size === 'sm' ? 14 : 18} className="text-white drop-shadow" strokeWidth={3} />}
-        </button>
-      );
-    })}
-  </div>
-);
 
 const BOARD_WIDTH = 'min(100%, clamp(300px, calc(100svh - 380px), 540px))';
 // desktop: as big as the screen allows, leaving room for the two player columns
@@ -837,7 +827,7 @@ export default function App() {
 
   const handleSpinWheel = async () => {
     if (spinningWheel || !spinReady) return;
-    let winIdx = Math.floor(Math.random() * WHEEL_REWARDS.length);
+    let winIdx = pickWheelIndex();
     if (account && supabase) {
       // signed in: the server picks the prize and pays the coins into the online wallet
       const { data, error } = await supabase.rpc('spin_wheel');
@@ -866,12 +856,10 @@ export default function App() {
       if (account) void online.refreshNow();
       setUserProfile(p => ({
         ...p,
-        coins: win.type === 'coins' && !account ? p.coins + win.amount : p.coins,
-        gems: win.type === 'gems' ? p.gems + win.amount : p.gems,
-        xp: win.type === 'xp' ? p.xp + win.amount : p.xp,
+        coins: !account ? p.coins + win.amount : p.coins,   // signed in: the server already paid the coins
         lastSpinAt: Date.now()
       }));
-    }, 3000);
+    }, 4000);
   };
 
   /* ---------- chat ---------- */
@@ -1191,137 +1179,21 @@ export default function App() {
           />
         )}
 
-        {/* ---------------- SCREEN 2: GAME LOBBY & HOUSE RULES ---------------- */}
+        {/* ---------------- SCREEN 2: SET-UP (Computer mode / Pass & Play) ---------------- */}
         {currentScreen === 'LOBBY' && (
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 space-y-6">
-            <div className="flex justify-between items-center">
-              <h2 className="text-2xl font-black">{lobbyMode === 'AI' ? 'Computer Mode' : 'Pass & Play'}</h2>
-              <button onClick={() => setCurrentScreen('DASHBOARD')} aria-label="Back" className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400">
-                <ArrowLeft size={18} />
-              </button>
-            </div>
-
-            {lobbyMode === 'AI' ? (
-              <>
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-300">How many players?</h3>
-                  <div className="flex gap-2">
-                    {[2, 3, 4].map(num => (
-                      <button
-                        key={num}
-                        onClick={() => setAiPlayerCount(num)}
-                        className={`flex-1 py-2.5 rounded-lg text-xs font-black transition ${aiPlayerCount === num ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}`}
-                      >
-                        {num} Players
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-xs text-slate-500">You + {aiPlayerCount - 1} bot{aiPlayerCount - 1 > 1 ? 's' : ''}</p>
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-300">Your colour</h3>
-                  <ColorPicker value={aiColor} onPick={setAiColor} />
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-300">Difficulty</h3>
-                  <div className="grid grid-cols-4 gap-2">
-                    {(['easy', 'medium', 'hard', 'expert'] as Difficulty[]).map(diff => (
-                      <button
-                        key={diff}
-                        onClick={() => setAiDifficulty(diff)}
-                        className={`py-2.5 rounded-lg text-[11px] font-black uppercase transition ${aiDifficulty === diff ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-400'}`}
-                      >
-                        {diff}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-slate-300">Players</h3>
-              <div className="flex gap-2">
-                {[2, 3, 4].map(num => (
-                  <button
-                    key={num}
-                    onClick={() => setPlayerCount(num)}
-                    className={`flex-1 py-2 rounded-lg text-xs font-black transition ${
-                      playerCount === num ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {num} Players
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-slate-300">Names and colours</h3>
-              <p className="text-xs text-slate-500">Everyone types a name and taps a colour. Pick a colour that is already taken and the two players swap colours.</p>
-              <div className="space-y-2">
-                {seatSetup.slice(0, playerCount).map((row, i) => (
-                  <div key={i} className="p-3 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center gap-3" style={{ borderLeft: `4px solid ${COLOR_THEMES[row.color].primary}` }}>
-                    <input
-                      value={row.name}
-                      onChange={e => setSeatSetup(prev => prev.map((r, k) => (k === i ? { ...r, name: e.target.value.slice(0, 14) } : r)))}
-                      onFocus={e => e.target.select()}
-                      maxLength={14}
-                      placeholder={`Player ${i + 1}`}
-                      aria-label={`Name of player ${i + 1}`}
-                      className="flex-1 min-w-0 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-sm font-bold focus:outline-none focus:border-blue-500"
-                    />
-                    <ColorPicker value={row.color} onPick={c => pickSeatColor(i, c)} size="sm" />
-                  </div>
-                ))}
-              </div>
-            </div>
-
-              </>
-            )}
-
-            <div className="space-y-4">
-              <h3 className="text-sm font-bold text-slate-300">Custom House Rules Config</h3>
-              <div className="space-y-3">
-                <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
-                  <span className="text-xs font-medium">Capture an opponent before entering the home column</span>
-                  <input
-                    type="checkbox"
-                    checked={customRules.captureRequired}
-                    onChange={e => setCustomRules({ ...customRules, captureRequired: e.target.checked })}
-                    className="w-4 h-4 rounded accent-blue-500"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
-                  <span className="text-xs font-medium">No Triple Six Penalty (Keep Turns)</span>
-                  <input
-                    type="checkbox"
-                    checked={customRules.noTripleSixRule}
-                    onChange={e => setCustomRules({ ...customRules, noTripleSixRule: e.target.checked })}
-                    className="w-4 h-4 rounded accent-blue-500"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
-                  <span className="text-xs font-medium">Fast Mode (faster dice, bots and token movement)</span>
-                  <input
-                    type="checkbox"
-                    checked={customRules.fastMode}
-                    onChange={e => setCustomRules({ ...customRules, fastMode: e.target.checked })}
-                    className="w-4 h-4 rounded accent-blue-500"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <button
-              onClick={() => (lobbyMode === 'AI' ? initNewMatch('AI', aiDifficulty, aiPlayerCount) : initNewMatch('LOCAL', aiDifficulty, playerCount))}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider shadow-lg shadow-blue-500/25 hover:brightness-110 transition"
-            >
-              Play Match
-            </button>
-          </motion.div>
+          <SetupScreen
+            mode={lobbyMode}
+            aiPlayerCount={aiPlayerCount} setAiPlayerCount={setAiPlayerCount}
+            aiColor={aiColor} setAiColor={setAiColor}
+            difficulty={aiDifficulty} setDifficulty={setAiDifficulty}
+            playerCount={playerCount} setPlayerCount={setPlayerCount}
+            seats={seatSetup}
+            setSeatName={(i, name) => setSeatSetup(prev => prev.map((r, k) => (k === i ? { ...r, name } : r)))}
+            pickSeatColor={pickSeatColor}
+            rules={customRules} setRules={setCustomRules}
+            onBack={() => setCurrentScreen('DASHBOARD')}
+            onPlay={() => (lobbyMode === 'AI' ? initNewMatch('AI', aiDifficulty, aiPlayerCount) : initNewMatch('LOCAL', aiDifficulty, playerCount))}
+          />
         )}
 
         {/* ---------------- ONLINE HUB ---------------- */}
@@ -1606,54 +1478,16 @@ export default function App() {
 
         {/* ---------------- SCREEN 4: DAILY LUCKY WHEEL ---------------- */}
         {currentScreen === 'DAILY_SPIN' && (
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 text-center space-y-6">
-            <div className="flex justify-between items-center">
-              <h2 className="text-xl font-black">Daily Lucky Wheel</h2>
-              <button onClick={() => setCurrentScreen('DASHBOARD')} aria-label="Back" className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400">
-                <ArrowLeft size={18} />
-              </button>
-            </div>
-
-            <div className="relative w-64 h-64 mx-auto flex items-center justify-center">
-              <motion.div
-                initial={{ rotate: wheelRotation }}
-                animate={{ rotate: wheelRotation }}
-                transition={{ duration: spinningWheel ? 3 : 0, ease: [0.17, 0.67, 0.12, 1] }}
-                className="w-full h-full rounded-full border-8 border-slate-800 shadow-2xl relative overflow-hidden"
-                style={{
-                  background: `conic-gradient(from 0deg, ${WHEEL_COLORS.map((c, i) => `${c} ${i * 90}deg ${(i + 1) * 90}deg`).join(', ')})`
-                }}
-              >
-                {WHEEL_REWARDS.map((r, i) => (
-                  <span
-                    key={r.label}
-                    className="absolute left-1/2 top-1/2 text-[10px] font-black text-white whitespace-nowrap drop-shadow"
-                    style={{ transform: `translate(-50%, -50%) rotate(${i * 90 + 45}deg) translateY(-78px)` }}
-                  >
-                    {r.label}
-                  </span>
-                ))}
-              </motion.div>
-              <div className="absolute w-12 h-12 rounded-full bg-slate-900 border-4 border-white z-10 flex items-center justify-center font-black text-xs text-white">
-                LUDO
-              </div>
-              <div className="absolute top-0 transform -translate-y-2 w-0 h-0 border-l-8 border-r-8 border-t-[16px] border-l-transparent border-r-transparent border-t-amber-400 z-20" />
-            </div>
-
-            {wheelReward && !spinningWheel && (
-              <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold text-sm">
-                YOU WON {wheelReward.label}!
-              </div>
-            )}
-
-            <button
-              onClick={() => void handleSpinWheel()}
-              disabled={spinningWheel || !spinReady}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 font-black text-sm uppercase tracking-wider text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {spinningWheel ? 'Spinning...' : spinReady ? 'Spin for Free Rewards' : `Come back in ${remainingText}`}
-            </button>
-          </motion.div>
+          <WheelScreen
+            prizes={WHEEL_REWARDS}
+            rotation={wheelRotation}
+            spinning={spinningWheel}
+            spinReady={spinReady}
+            remainingText={remainingText}
+            reward={wheelReward}
+            onSpin={() => void handleSpinWheel()}
+            onBack={() => setCurrentScreen('DASHBOARD')}
+          />
         )}
 
         {/* ---------------- SCREEN 5: SHOP (real-money coins + skins) ---------------- */}

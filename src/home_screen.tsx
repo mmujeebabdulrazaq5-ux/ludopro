@@ -123,16 +123,16 @@ export const HomeScreen: React.FC<HomeProps> = ({
         cta="Set up & play" onClick={onPassPlay}
       />
       <ModeCard
-        bg="/ui/bg-wheel.webp" art="/ui/wheel.webp" tone="blue" icon={<Gift size={20} />}
-        title="Daily Lucky Wheel" desc="Spin the wheel once every 24 hours to collect free Coins, Gems, and XP bonuses."
-        cta={spinLabel} onClick={onWheel}
-      />
-      <ModeCard
         bg="/ui/bg-online.webp" art="/ui/online.webp" tone="violet" icon={<Globe size={20} />}
         title="Online Rooms, Friends & Bet Challenges"
         desc={signedIn ? '' : 'Add friends, see who is online, and challenge anyone for coins.'}
         extra={signedIn ? <p className="text-[12px] text-slate-100 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />{onlineLine}</p> : undefined}
         cta="Open online" onClick={onPlayOnline}
+      />
+      <ModeCard
+        bg="/ui/bg-wheel.webp" art="/ui/wheel.webp" tone="blue" icon={<Gift size={20} />}
+        title="Daily Lucky Wheel" desc="Spin the wheel once every 24 hours and win free coins, from 0 up to 1,000."
+        cta={spinLabel} onClick={onWheel}
       />
     </div>
   </motion.div>
