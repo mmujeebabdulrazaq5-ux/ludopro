@@ -78,24 +78,26 @@ export const HomeScreen: React.FC<HomeProps> = ({
     )}
 
     {/* hero */}
-    <section className="relative">
-      <div className="relative z-10 max-w-[60%] sm:max-w-[52%] space-y-3 pt-1">
-        <span className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-950/70 px-3 py-1.5 text-xs font-bold text-slate-100">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" /> Season 4 is live <Flame size={14} className="text-orange-400" />
-        </span>
-        <h2 className="text-[2.1rem] sm:text-5xl font-black italic leading-[1.02] tracking-tight">
-          DOMINATE THE <br />
-          <span className="bg-gradient-to-r from-green-300 via-emerald-400 to-green-500 bg-clip-text text-transparent">GLOBAL BOARD</span>
-        </h2>
-        <p className="text-[13px] sm:text-sm text-slate-300 leading-snug">
-          Play real Ludo rules with smooth token movement, smart AI bots, private room codes, and customizable rule configurations.
-        </p>
+    <section className="relative space-y-4">
+      <div className="grid grid-cols-[1.1fr_0.9fr] items-center gap-2 sm:gap-6">
+        <div className="space-y-3 min-w-0">
+          <span className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-950/70 px-3 py-1.5 text-xs font-bold text-slate-100">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" /> Season 4 is live <Flame size={14} className="text-orange-400" />
+          </span>
+          <h2 className="text-[2rem] sm:text-5xl font-black italic leading-[1.02] tracking-tight">
+            DOMINATE THE <br />
+            <span className="bg-gradient-to-r from-green-300 via-emerald-400 to-green-500 bg-clip-text text-transparent">GLOBAL BOARD</span>
+          </h2>
+        </div>
+        <img
+          src="/ui/board-crown.webp" alt="" draggable={false}
+          className="w-full max-w-[380px] justify-self-end select-none pointer-events-none drop-shadow-[0_14px_22px_rgba(0,0,0,0.5)]"
+        />
       </div>
-      <img
-        src="/ui/hero.webp" alt="" draggable={false}
-        className="absolute right-[-8%] top-[-1%] w-[56%] sm:w-[48%] max-w-[400px] select-none pointer-events-none drop-shadow-[0_14px_22px_rgba(0,0,0,0.5)]"
-      />
-      <div className="relative z-10 mt-5 flex flex-wrap gap-3">
+      <p className="text-[13px] sm:text-sm text-slate-300 leading-snug max-w-xl">
+        Play real Ludo rules with smooth token movement, smart AI bots, private room codes, and customizable rule configurations.
+      </p>
+      <div className="flex flex-wrap gap-3 pt-1">
         <button
           onClick={onPlayOnline}
           className="flex-1 min-w-[150px] py-4 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 border border-violet-300/30 font-black text-sm uppercase tracking-wide shadow-lg shadow-violet-600/30 hover:brightness-110 transition flex items-center justify-center gap-2 relative"

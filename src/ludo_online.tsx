@@ -573,6 +573,12 @@ async function shareRoom(code: string, how: 'whatsapp' | 'share', notify: Online
 }
 
 const btn = 'px-3 py-2 rounded-xl text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed';
+/* neon look of the Online screen */
+const NEON_CARD = 'rounded-[1.75rem] border border-indigo-400/35 bg-gradient-to-b from-[#16125c]/95 to-[#0a0832]/95 shadow-[0_0_32px_rgba(99,102,241,0.22)]';
+const NEON_ROW = 'rounded-2xl border border-indigo-300/20 bg-[#0d0a40]/80';
+const NEON_INPUT = 'bg-[#070626] border border-indigo-300/30 rounded-2xl px-4 py-3 text-sm font-bold focus:outline-none focus:border-fuchsia-400 placeholder:text-slate-500';
+const NEON_BTN = 'rounded-full border border-cyan-300/50 bg-gradient-to-r from-violet-600 via-indigo-600 to-fuchsia-600 font-black uppercase tracking-wide shadow-[0_0_22px_rgba(124,58,237,0.7)] hover:brightness-110 active:scale-[0.99] transition disabled:opacity-40 disabled:cursor-not-allowed';
+const AMBER_BTN = 'rounded-xl bg-gradient-to-b from-amber-300 to-orange-500 text-slate-950 font-black text-xs px-3.5 py-2 shadow-[0_0_14px_rgba(251,146,60,0.55)] hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed';
 
 /* ============================================================================
    SIGN-IN CARD
@@ -758,20 +764,45 @@ const AuthCard: React.FC<{ client: OnlineClient }> = ({ client }) => {
    BET PICKER (500, 1000, 1500 ...)
 ============================================================================ */
 const BetPicker: React.FC<{ bet: number; setBet: (b: number) => void; coins: number }> = ({ bet, setBet, coins }) => (
-  <div className="space-y-2">
+  <div className="space-y-3">
     <div className="flex items-center justify-between gap-2">
-      <h3 className="text-sm font-bold text-slate-300">Bet per player</h3>
-      <span className="text-xs text-slate-400 flex items-center gap-1">Winner takes <Coin className="w-3.5 h-3.5 text-amber-400" /><b className="text-amber-400">{(bet * 2).toLocaleString()}</b></span>
+      <h3 className="text-base font-black">Bet per player</h3>
+      <span className="text-xs text-slate-300 flex items-center gap-1.5">Winner takes <Coin className="w-4 h-4 text-amber-400" /><b className="text-amber-300 text-sm">{(bet * 2).toLocaleString()}</b></span>
     </div>
-    <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-      {BET_OPTIONS.map(b => (
+    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+      {BET_OPTIONS.map((b, i) => (
         <button
-          key={b} onClick={() => setBet(b)} disabled={b > coins}
-          className={`py-2.5 rounded-xl text-xs font-black transition disabled:opacity-30 disabled:cursor-not-allowed ${bet === b ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+          key={b} onClick={() => setBet(b)} disabled={b > coins} aria-pressed={bet === b}
+          className={`py-3 rounded-2xl text-sm font-black border transition disabled:opacity-30 disabled:cursor-not-allowed ${i === BET_OPTIONS.length - 1 ? 'col-span-3 sm:col-span-1' : ''} ${
+            bet === b
+              ? 'bg-gradient-to-b from-amber-300 to-orange-500 text-slate-950 border-amber-100/80 shadow-[0_0_16px_rgba(251,146,60,0.8)]'
+              : 'bg-[#0d0a40]/80 border-indigo-300/25 text-slate-100 hover:bg-indigo-900/60'
+          }`}
         >
           {b.toLocaleString()}
         </button>
       ))}
+    </div>
+  </div>
+);
+
+const TrophyArt: React.FC = () => (
+  <svg viewBox="0 0 64 64" width="62" height="62" aria-hidden="true">
+    <defs><linearGradient id="hub-trophy" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#fde68a" /><stop offset="1" stopColor="#d97706" /></linearGradient></defs>
+    <path d="M18 12H8c0 10 4 16 12 17M46 12h10c0 10-4 16-12 17" fill="none" stroke="#f59e0b" strokeWidth="4" strokeLinecap="round" />
+    <path d="M18 8h28v14c0 10-6 17-14 17S18 32 18 22z" fill="url(#hub-trophy)" />
+    <rect x="28" y="38" width="8" height="10" fill="#f59e0b" />
+    <rect x="20" y="48" width="24" height="8" rx="2" fill="url(#hub-trophy)" />
+    <path d="M25 14c0 6 2 10 6 13" stroke="#fff7c2" strokeWidth="3" strokeLinecap="round" fill="none" opacity="0.85" />
+  </svg>
+);
+
+const HubTitle: React.FC<{ art: React.ReactNode; title: string; sub: string }> = ({ art, title, sub }) => (
+  <div className="flex items-center gap-3">
+    <div className="shrink-0 w-16 h-16 flex items-center justify-center">{art}</div>
+    <div className="min-w-0">
+      <h2 className="text-2xl font-black leading-tight">{title}</h2>
+      <p className="text-sm text-slate-300">{sub}</p>
     </div>
   </div>
 );
@@ -806,9 +837,14 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
     iAmBusy ? 'Leave your room or match first' : challengeOut ? 'You already have a challenge pending'
       : me.coins < bet ? 'Not enough coins for this bet' : status !== 'idle' ? 'This player is busy' : 'Challenge';
 
-  const tabBtn = (id: Tab, label: string, badge = 0) => (
-    <button onClick={() => setTab(id)} className={`relative py-2.5 rounded-xl font-bold text-xs uppercase transition ${tab === id ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>
-      {label}
+  const tabBtn = (id: Tab, label: string, badge = 0, icon?: React.ReactNode) => (
+    <button
+      onClick={() => setTab(id)} aria-pressed={tab === id}
+      className={`relative py-2.5 rounded-full font-black text-xs uppercase tracking-wide flex items-center justify-center gap-1.5 border transition ${
+        tab === id ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600 border-violet-200/60 text-white shadow-[0_0_16px_rgba(168,85,247,0.8)]' : 'border-transparent text-slate-300 hover:text-white'
+      }`}
+    >
+      {tab === id && icon}{label}
       {badge > 0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">{badge}</span>}
     </button>
   );
@@ -818,17 +854,19 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
   return (
     <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-3xl space-y-4">
       {/* wallet */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4">
-        <Avatar id={me.id} name={me.username} av={me.av} size={48} />
+      <div className={`${NEON_CARD} p-4 flex items-center gap-3 sm:gap-4`}>
+        <div className="shrink-0 rounded-2xl p-[2px] bg-gradient-to-br from-violet-400 to-fuchsia-500">
+          <Avatar id={me.id} name={me.username} av={me.av} size={52} className="!rounded-[0.85rem]" />
+        </div>
         <div className="min-w-0 flex-1">
-          <h2 className="font-black text-lg leading-tight truncate">{me.username}</h2>
-          <p className="text-xs text-slate-400">{me.wins} wins · {me.losses} losses</p>
+          <h2 className="font-black text-xl leading-tight truncate">{me.username}</h2>
+          <p className="text-xs text-slate-300">{me.wins} wins · {me.losses} losses</p>
         </div>
         <div className="text-right shrink-0">
-          <p className="text-[10px] uppercase font-bold text-slate-500">Online wallet</p>
-          <p className="flex items-center gap-1.5 justify-end font-black text-amber-400"><Coin />{me.coins.toLocaleString()}</p>
+          <p className="text-[10px] uppercase font-bold text-slate-300 tracking-wide">Online wallet</p>
+          <p className="flex items-center gap-1.5 justify-end font-black text-xl text-amber-300"><Coin className="w-5 h-5 text-amber-400" />{me.coins.toLocaleString()}</p>
         </div>
-        <button onClick={client.logout} aria-label="Sign out" title="Sign out" className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"><LogOut size={16} /></button>
+        <button onClick={client.logout} aria-label="Sign out" title="Sign out" className="shrink-0 w-11 h-11 rounded-2xl border border-indigo-300/40 bg-indigo-950/70 text-slate-100 flex items-center justify-center hover:bg-indigo-800/70 transition"><LogOut size={18} /></button>
       </div>
 
       {me.refillReady && (
@@ -843,56 +881,62 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
         </button>
       )}
 
-      <div className="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
-        {tabBtn('challenge', 'Challenge')}
-        {tabBtn('friends', 'Friends', social.incoming.length)}
-        {tabBtn('rooms', 'Rooms')}
+      <div className="grid grid-cols-3 gap-2 p-1.5 rounded-full border border-indigo-300/30 bg-[#0a0832]/90 shadow-[inset_0_0_20px_rgba(79,70,229,0.2)]">
+        {tabBtn('challenge', 'Challenge', 0, <Flag size={14} />)}
+        {tabBtn('friends', 'Friends', social.incoming.length, <Users size={14} />)}
+        {tabBtn('rooms', 'Rooms', 0, <Globe size={14} />)}
       </div>
 
       {/* ---------- CHALLENGE ---------- */}
       {tab === 'challenge' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+        <div className={`${NEON_CARD} p-4 sm:p-6 space-y-5`}>
+          <HubTitle art={<TrophyArt />} title="Challenge" sub="Play against other players" />
           <BetPicker bet={bet} setBet={setBet} coins={me.coins} />
 
           {/* random opponent */}
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-600/20 to-blue-600/10 border border-purple-500/30 space-y-3">
-            <div>
-              <h3 className="text-sm font-black text-purple-200">Quick match</h3>
-              <p className="text-xs text-slate-400">Play against a random player who picked the same bet. No friend needed.</p>
+          <div className="p-4 rounded-[1.4rem] border border-fuchsia-300/40 bg-gradient-to-br from-[#5b21b6] via-[#3b1190] to-[#1e0b63] space-y-3 shadow-[0_0_26px_rgba(168,85,247,0.35)]">
+            <div className="flex items-start gap-3">
+              <svg viewBox="0 0 40 56" width="34" height="48" aria-hidden="true" className="shrink-0 drop-shadow-[0_0_10px_rgba(250,204,21,0.8)]">
+                <path d="M24 2 4 32h14l-4 22L36 22H22z" fill="#facc15" stroke="#fde68a" strokeWidth="2" strokeLinejoin="round" />
+              </svg>
+              <div className="min-w-0">
+                <h3 className="text-lg font-black">Quick match</h3>
+                <p className="text-xs text-slate-200 leading-snug">Play against a random player who picked the same bet. No friend needed.</p>
+              </div>
             </div>
             {client.searching ? (
               <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-bold text-purple-200 flex items-center gap-2 min-w-0">
-                  <span className="w-3 h-3 rounded-full border-2 border-purple-300 border-t-transparent animate-spin shrink-0" />
+                <p className="text-xs font-bold text-purple-100 flex items-center gap-2 min-w-0">
+                  <span className="w-3 h-3 rounded-full border-2 border-purple-200 border-t-transparent animate-spin shrink-0" />
                   Looking for an opponent with {client.searching.bet.toLocaleString()} bet… {Math.min(60, Math.floor((now - client.searching.since) / 1000))}s
                 </p>
-                <button onClick={client.cancelFindMatch} className={`${btn} bg-slate-800 hover:bg-slate-700 shrink-0`}>Cancel</button>
+                <button onClick={client.cancelFindMatch} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900 shrink-0`}>Cancel</button>
               </div>
             ) : (
               <button
                 onClick={() => client.findMatch(bet)}
                 disabled={iAmBusy || !!challengeOut || me.coins < bet}
                 title={iAmBusy ? 'Leave your room or match first' : me.coins < bet ? 'Not enough coins for this bet' : 'Find a random opponent'}
-                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-purple-600 to-blue-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className={`w-full py-3.5 text-sm ${NEON_BTN}`}
               >
-                Find opponent · {bet.toLocaleString()} each
+                Find opponent - {bet.toLocaleString()} each
               </button>
             )}
           </div>
 
           {challengeOut && (
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
+            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/40 flex items-center justify-between gap-3">
               <p className="text-xs font-bold text-amber-300 min-w-0">
                 Waiting for {challengeOut.to} to accept {challengeOut.bet.toLocaleString()} each… {Math.max(0, Math.ceil((challengeOut.expiresAt - now) / 1000))}s
               </p>
-              <button onClick={() => client.cancelChallenge(challengeOut.id)} className={`${btn} bg-slate-800 hover:bg-slate-700 shrink-0`}>Cancel</button>
+              <button onClick={() => client.cancelChallenge(challengeOut.id)} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900 shrink-0`}>Cancel</button>
             </div>
           )}
 
           <div className="space-y-2">
-            <h3 className="text-sm font-bold text-slate-300">Players online ({social.players.length})</h3>
+            <h3 className="text-base font-black">Players online ({social.players.length})</h3>
             {social.players.length === 0 && (
-              <p className="text-xs text-slate-500 p-4 rounded-2xl bg-slate-950 border border-slate-800">
+              <p className={`text-xs text-slate-300 p-4 ${NEON_ROW}`}>
                 Nobody else is online right now. Open the game on another device or browser and create a second account to try it.
               </p>
             )}
@@ -900,18 +944,18 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
               const isFriend = friendNames.has(p.username.toLowerCase());
               const pending = outgoing.has(p.username.toLowerCase());
               return (
-                <div key={p.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                <div key={p.username} className={`p-3 ${NEON_ROW} flex items-center gap-3`}>
                   <Avatar id={p.id} name={p.username} av={p.av} />
                   <div className="min-w-0 flex-1">
                     <p className="font-bold text-sm truncate">{p.username}</p>
-                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${STATUS_DOT[p.status]}`} />{STATUS_TEXT[p.status]} · {p.wins}W {p.losses}L</p>
+                    <p className="text-[11px] text-slate-300 flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${STATUS_DOT[p.status]}`} />{STATUS_TEXT[p.status]} · {p.wins}W {p.losses}L</p>
                   </div>
                   {!isFriend && (
-                    <button onClick={() => client.friendRequest(p.username)} disabled={pending} aria-label={`Add ${p.username} as friend`} title={pending ? 'Request sent' : 'Add friend'} className={`${btn} bg-slate-800 hover:bg-slate-700 px-2.5`}>
+                    <button onClick={() => client.friendRequest(p.username)} disabled={pending} aria-label={`Add ${p.username} as friend`} title={pending ? 'Request sent' : 'Add friend'} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900 px-2.5`}>
                       {pending ? <Check size={14} /> : <UserPlus size={14} />}
                     </button>
                   )}
-                  <button onClick={() => client.challenge(p.id, bet)} disabled={!canChallenge(p.status)} title={whyNot(p.status)} className={`${btn} bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950`}>
+                  <button onClick={() => client.challenge(p.id, bet)} disabled={!canChallenge(p.status)} title={whyNot(p.status)} className={AMBER_BTN}>
                     Challenge
                   </button>
                 </div>
@@ -923,28 +967,32 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
 
       {/* ---------- FRIENDS ---------- */}
       {tab === 'friends' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+        <div className={`${NEON_CARD} p-4 sm:p-6 space-y-5`}>
+          <HubTitle
+            art={<span className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-600 border border-white/25 flex items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.6)]"><Users size={28} /></span>}
+            title="Friends" sub="Add friends and challenge them"
+          />
           <div className="space-y-2">
-            <h3 className="text-sm font-bold text-slate-300">Add a friend</h3>
+            <h3 className="text-base font-black">Add a friend</h3>
             <div className="flex gap-2">
               <input
                 value={friendName} onChange={e => setFriendName(e.target.value)} maxLength={16} autoCapitalize="off" placeholder="Their username"
                 onKeyDown={e => { if (e.key === 'Enter' && friendName.trim()) { client.friendRequest(friendName.trim()); setFriendName(''); } }}
-                className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-bold focus:outline-none focus:border-blue-500"
+                className={`flex-1 min-w-0 ${NEON_INPUT}`}
               />
-              <button onClick={() => { client.friendRequest(friendName.trim()); setFriendName(''); }} disabled={!friendName.trim()} className={`${btn} bg-blue-600 hover:bg-blue-500 px-4`}>Send request</button>
+              <button onClick={() => { client.friendRequest(friendName.trim()); setFriendName(''); }} disabled={!friendName.trim()} className={`px-5 text-xs ${NEON_BTN}`}>Send</button>
             </div>
           </div>
 
           {social.incoming.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-sm font-bold text-slate-300">Friend requests ({social.incoming.length})</h3>
+              <h3 className="text-base font-black">Friend requests ({social.incoming.length})</h3>
               {social.incoming.map(r => (
-                <div key={r.username} className="p-3 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-center gap-3">
+                <div key={r.username} className="p-3 rounded-2xl bg-fuchsia-500/10 border border-fuchsia-400/40 flex items-center gap-3">
                   <Avatar id={r.id} name={r.username} av={r.av} />
                   <p className="flex-1 min-w-0 font-bold text-sm truncate">{r.username}</p>
                   <button onClick={() => client.friendRespond(r.id, true)} className={`${btn} bg-emerald-600 hover:bg-emerald-500`}>Accept</button>
-                  <button onClick={() => client.friendRespond(r.id, false)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Decline</button>
+                  <button onClick={() => client.friendRespond(r.id, false)} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900`}>Decline</button>
                 </div>
               ))}
             </div>
@@ -952,38 +1000,38 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
 
           {social.outgoing.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-sm font-bold text-slate-300">Sent requests</h3>
+              <h3 className="text-base font-black">Sent requests</h3>
               {social.outgoing.map(r => (
-                <div key={r.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                <div key={r.username} className={`p-3 ${NEON_ROW} flex items-center gap-3`}>
                   <Avatar id={r.id} name={r.username} av={r.av} />
-                  <p className="flex-1 min-w-0 text-sm truncate"><b>{r.username}</b> <span className="text-slate-500 text-xs">· pending</span></p>
-                  <button onClick={() => client.friendCancel(r.id)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Cancel</button>
+                  <p className="flex-1 min-w-0 text-sm truncate"><b>{r.username}</b> <span className="text-slate-300 text-xs">· pending</span></p>
+                  <button onClick={() => client.friendCancel(r.id)} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900`}>Cancel</button>
                 </div>
               ))}
             </div>
           )}
 
           <div className="space-y-3">
-            <h3 className="text-sm font-bold text-slate-300">Your friends ({social.friends.length})</h3>
+            <h3 className="text-base font-black">Your friends ({social.friends.length})</h3>
             {social.friends.length > 0 && <BetPicker bet={bet} setBet={setBet} coins={me.coins} />}
-            {social.friends.length === 0 && <p className="text-xs text-slate-500 p-4 rounded-2xl bg-slate-950 border border-slate-800">No friends yet. Send a request by username, or tap the + next to someone in the Challenge tab.</p>}
+            {social.friends.length === 0 && <p className={`text-xs text-slate-300 p-4 ${NEON_ROW}`}>No friends yet. Send a request by username, or tap the + next to someone in the Challenge tab.</p>}
             {sortedFriends.map(f => (
-              <div key={f.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-2 sm:gap-3">
+              <div key={f.username} className={`p-3 ${NEON_ROW} flex items-center gap-2 sm:gap-3`}>
                 <Avatar id={f.id} name={f.username} av={f.av} />
                 <div className="min-w-0 flex-1">
                   <p className="font-bold text-sm truncate">{f.username}</p>
-                  <p className="text-[11px] flex items-center gap-1.5 text-slate-500">
+                  <p className="text-[11px] flex items-center gap-1.5 text-slate-300">
                     <span className={`w-2 h-2 rounded-full ${f.online ? STATUS_DOT[f.status] : 'bg-slate-600'}`} />
                     {f.online ? (f.status === 'idle' ? 'Online' : STATUS_TEXT[f.status]) : 'Offline'}
                   </p>
                 </div>
                 {f.online && room && !room.inMatch && f.status === 'idle' && (
-                  <button onClick={() => client.inviteToRoom(f.id)} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                  <button onClick={() => client.inviteToRoom(f.id)} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900`}>Invite</button>
                 )}
-                <button onClick={() => client.challenge(f.id, bet)} disabled={!f.online || !canChallenge(f.status)} title={f.online ? whyNot(f.status) : 'Offline'} className={`${btn} bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950`}>
+                <button onClick={() => client.challenge(f.id, bet)} disabled={!f.online || !canChallenge(f.status)} title={f.online ? whyNot(f.status) : 'Offline'} className={AMBER_BTN}>
                   Challenge
                 </button>
-                <button onClick={() => client.friendRemove(f.id)} aria-label={`Remove ${f.username}`} title="Remove friend" className={`${btn} bg-slate-800 hover:bg-rose-600/60 px-2.5`}><X size={14} /></button>
+                <button onClick={() => client.friendRemove(f.id)} aria-label={`Remove ${f.username}`} title="Remove friend" className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-rose-600/60 px-2.5`}><X size={14} /></button>
               </div>
             ))}
           </div>
@@ -992,52 +1040,60 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
 
       {/* ---------- ROOMS ---------- */}
       {tab === 'rooms' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
+        <div className={`${NEON_CARD} p-4 sm:p-6 space-y-5`}>
           {!room ? (
             <>
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-slate-300">Create a private room</h3>
-                <p className="text-xs text-slate-500">Up to 4 players. Share the code or invite friends. No bet.</p>
-                <button onClick={client.createRoom} disabled={iAmBusy} className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 font-black text-sm uppercase tracking-wider hover:brightness-110 transition disabled:opacity-40">Create room</button>
+              <div className="relative rounded-[1.4rem] border border-violet-300/40 bg-gradient-to-br from-[#3b1a9c] via-[#24107a] to-[#150a52] p-4 overflow-hidden shadow-[0_0_24px_rgba(124,58,237,0.35)]">
+                <div className="flex items-center gap-3">
+                  <img src="/ui/board-crown.webp" alt="" draggable={false} className="w-[38%] max-w-[170px] shrink-0 select-none pointer-events-none drop-shadow-[0_8px_12px_rgba(0,0,0,0.5)]" />
+                  <div className="min-w-0">
+                    <h3 className="text-xl font-black leading-tight">Create a private room</h3>
+                    <p className="text-xs text-slate-200 mt-1 leading-snug">Up to 4 players. Share the code or invite friends. No bet.</p>
+                  </div>
+                </div>
+                <button onClick={client.createRoom} disabled={iAmBusy} className={`mt-4 w-full py-3.5 text-sm flex items-center justify-center gap-2 ${NEON_BTN}`}>
+                  <span className="text-xl leading-none">+</span> Create room
+                </button>
               </div>
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-slate-300">Join with a code</h3>
+
+              <div className={`p-4 ${NEON_ROW} space-y-3`}>
+                <h3 className="text-base font-black flex items-center gap-2"><Share2 size={16} className="text-indigo-300" /> Join with a code</h3>
                 <div className="flex gap-2">
                   <input
-                    value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())} maxLength={6} autoCapitalize="characters" placeholder="6-character code"
+                    value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())} maxLength={6} autoCapitalize="characters" placeholder="Enter room code..."
                     onKeyDown={e => { if (e.key === 'Enter' && joinCode.length === 6) client.joinRoom(joinCode); }}
-                    className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-black tracking-widest uppercase focus:outline-none focus:border-blue-500"
+                    className={`flex-1 min-w-0 tracking-widest uppercase ${NEON_INPUT}`}
                   />
-                  <button onClick={() => client.joinRoom(joinCode)} disabled={joinCode.length !== 6 || iAmBusy} className={`${btn} bg-blue-600 hover:bg-blue-500 px-5`}>Join</button>
+                  <button onClick={() => client.joinRoom(joinCode)} disabled={joinCode.length !== 6 || iAmBusy} className={`px-5 text-sm flex items-center gap-2 ${NEON_BTN}`}><Send size={15} /> Join</button>
                 </div>
               </div>
             </>
           ) : (
             <>
               <div className="text-center space-y-2">
-                <p className="text-[11px] uppercase font-bold text-slate-500">Room code</p>
+                <p className="text-[11px] uppercase font-bold text-slate-300">Room code</p>
                 <div className="flex items-center justify-center gap-3">
                   <span className="text-3xl sm:text-4xl font-black tracking-[0.25em] text-white">{room.code}</span>
                   <button
                     onClick={() => { void navigator.clipboard?.writeText(room.code).then(() => client.notify('Code copied', 'good')).catch(() => client.notify('Copy failed', 'bad')); }}
-                    aria-label="Copy room code" className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700"
+                    aria-label="Copy room code" className="p-2.5 rounded-xl bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900"
                   ><Copy size={16} /></button>
                 </div>
                 {!room.inMatch && (
                   <div className="flex items-center justify-center gap-2 pt-1">
                     <button onClick={() => void shareRoom(room.code, 'whatsapp', client.notify)} className={`${btn} bg-emerald-600 hover:bg-emerald-500 flex items-center gap-1.5`}><Send size={14} /> WhatsApp</button>
-                    <button onClick={() => void shareRoom(room.code, 'share', client.notify)} className={`${btn} bg-slate-800 hover:bg-slate-700 flex items-center gap-1.5`}><Share2 size={14} /> Share link</button>
+                    <button onClick={() => void shareRoom(room.code, 'share', client.notify)} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900 flex items-center gap-1.5`}><Share2 size={14} /> Share link</button>
                   </div>
                 )}
-                {!room.inMatch && <p className="text-[11px] text-slate-500">Send the code or link to your friends. They join with one tap.</p>}
+                {!room.inMatch && <p className="text-[11px] text-slate-300">Send the code or link to your friends. They join with one tap.</p>}
               </div>
 
               <div className="space-y-2">
                 <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2"><Users size={14} /> Players ({room.players.length}/{room.max})</h3>
                 {room.players.map(p => (
-                  <div key={p.username} className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                  <div key={p.username} className="p-3 rounded-2xl bg-[#0d0a40]/80 border border-indigo-300/20 flex items-center gap-3">
                     <Avatar id={p.id} name={p.username} av={p.av} size={36} />
-                    <p className="flex-1 min-w-0 font-bold text-sm truncate">{p.username}{p.username === me.username && <span className="text-slate-500 font-medium"> (you)</span>}</p>
+                    <p className="flex-1 min-w-0 font-bold text-sm truncate">{p.username}{p.username === me.username && <span className="text-slate-300 font-medium"> (you)</span>}</p>
                     {p.color && <span className="w-3 h-3 rounded-full" style={{ backgroundColor: COLOR_THEMES[p.color].primary }} />}
                     {p.username === room.host && <Crown size={16} className="text-amber-400" />}
                   </div>
@@ -1048,7 +1104,7 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                 <div className="space-y-2">
                   <h3 className="text-sm font-bold text-slate-300">Invite friends</h3>
                   {social.friends.length === 0 ? (
-                    <p className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-400">
+                    <p className="p-3 rounded-2xl bg-[#0d0a40]/80 border border-indigo-300/20 text-xs text-slate-400">
                       Tap <b className="text-emerald-400">WhatsApp</b> or <b className="text-slate-200">Share link</b> above and send it to your friend. They tap the link and join this room by themselves.
                     </p>
                   ) : (
@@ -1056,13 +1112,13 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                       {[...social.friends].sort((x, y) => Number(y.online && y.status === 'idle') - Number(x.online && x.status === 'idle')).map(f => {
                         const free = f.online && f.status === 'idle';
                         return (
-                          <div key={f.username} className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                          <div key={f.username} className="p-2.5 rounded-2xl bg-[#0d0a40]/80 border border-indigo-300/20 flex items-center gap-3">
                             <Avatar id={f.id} name={f.username} av={f.av} size={32} />
                             <div className="flex-1 min-w-0">
                               <p className="font-bold text-sm truncate">{f.username}</p>
-                              <p className="text-[11px] text-slate-500">{!f.online ? 'Offline: send the WhatsApp link above' : free ? 'Online' : 'Busy right now'}</p>
+                              <p className="text-[11px] text-slate-300">{!f.online ? 'Offline: send the WhatsApp link above' : free ? 'Online' : 'Busy right now'}</p>
                             </div>
-                            <button onClick={() => client.inviteToRoom(f.id)} disabled={!free || room.players.length >= room.max} className={`${btn} bg-slate-800 hover:bg-slate-700`}>Invite</button>
+                            <button onClick={() => client.inviteToRoom(f.id)} disabled={!free || room.players.length >= room.max} className={`${btn} bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900`}>Invite</button>
                           </div>
                         );
                       })}
@@ -1090,7 +1146,7 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
                     ) : (
                       <p className="flex-1 py-3.5 text-center text-xs font-bold text-slate-400">Waiting for {room.host} to start…</p>
                     )}
-                    <button onClick={client.leaveRoom} className="px-5 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 font-bold text-xs">Leave</button>
+                    <button onClick={client.leaveRoom} className="px-5 py-3.5 rounded-2xl bg-indigo-950/80 border border-indigo-300/30 hover:bg-indigo-900 font-bold text-xs">Leave</button>
                   </>
                 )}
               </div>
