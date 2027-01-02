@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useRef, useReducer } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Trophy, ShoppingBag, Play, Users, Bot, Volume2, VolumeX, Gift,
-  MessageSquare, FileText, LayoutGrid, Crown, SwatchBook, ArrowLeft,
-  Send, RotateCw, Pause, Globe, Flag, Camera, Trash2, Mic, MicOff, Plus, Lock, Check
+  Trophy, Play, Volume2, VolumeX, MessageSquare, FileText, Crown, SwatchBook, ArrowLeft, Send, RotateCw, Pause, Flag, Camera, Trash2, Mic, MicOff, Plus, Lock, Check
 } from 'lucide-react';
 import {
   BOARD_SIZE, FINISH, COLOR_THEMES, ALL_COLORS, DEFAULT_RULES, initialGame,
-  cap, seatsFor, tokenCenter, autoPick, gameReducer, LudoAIEngine
+  cap, tokenCenter, autoPick, gameReducer, LudoAIEngine
 } from './shared/ludo_engine';
 import type {
   Color, PlayerKind, Difficulty, Screen, Pieces, Point, HouseRules
@@ -17,6 +15,10 @@ import { Dice3D } from './dice3d';
 import { LOGICAL, getStaticBoard, drawToken, paletteOf } from './board_art';
 import { CoinStore } from './store';
 import { HomeScreen } from './home_screen';
+import { SettingsSheet } from './settings_sheet';
+import { loadSettings, saveSettings } from './settings';
+import type { Settings } from './settings';
+import { music } from './music';
 import { Playback } from './online_playback';
 import { ChatBody, ChatSheet, useChat } from './online_chat';
 import { useVoice } from './online_voice';
@@ -27,6 +29,13 @@ import { useVoice } from './online_voice';
 class SoundEngine {
   private ctx: AudioContext | null = null;
   muted = false;
+  vibrate = true;
+
+  private buzz(pattern: number | number[]) {
+    if (this.vibrate && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try { navigator.vibrate(pattern); } catch { /* not supported */ }
+    }
+  }
 
   private init(): AudioContext | null {
     if (!this.ctx) {
@@ -60,6 +69,7 @@ class SoundEngine {
   }
 
   playDiceRoll() {
+    this.buzz(30);
     if (this.muted) return;
     let count = 0;
     const interval = setInterval(() => {
@@ -72,6 +82,7 @@ class SoundEngine {
   playStep() { this.playTone(520, 'sine', 0.08, 0.12); }
 
   playCapture() {
+    this.buzz([40, 30, 60]);
     [800, 600, 400, 200].forEach((freq, idx) => {
       setTimeout(() => this.playTone(freq, 'sawtooth', 0.1, 0.15), idx * 60);
     });
@@ -84,6 +95,7 @@ class SoundEngine {
   }
 
   playWin() {
+    this.buzz([60, 40, 60, 40, 120]);
     [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
       setTimeout(() => this.playTone(freq, 'triangle', 0.3, 0.2), idx * 150);
     });
@@ -552,7 +564,14 @@ export default function App() {
     { sender: 'System', text: 'Welcome to Ludo Master Pro! Good luck!' }
   ]);
   const [chatInput, setChatInput] = useState('');
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const applySettings = (next: Settings) => { setSettings(next); saveSettings(next); };
+  useEffect(() => {
+    soundFX.muted = !settings.sfx;
+    soundFX.vibrate = settings.vibrate;
+    music.setEnabled(settings.music);
+  }, [settings]);
 
   const [spinningWheel, setSpinningWheel] = useState(false);
   const [wheelReward, setWheelReward] = useState<WheelReward | null>(null);
@@ -932,17 +951,20 @@ export default function App() {
   const winnerName = inOnline ? (online.match?.players.find(p => p.color === game.winner)?.username ?? '') : '';
   const iWon = inOnline && game.winner !== null && game.winner === myColor;
 
-  const navBtn = (screen: Screen, label: string, icon: React.ReactNode) => (
-    <button
-      onClick={() => setCurrentScreen(screen)}
-      className={`flex flex-col items-center gap-0.5 min-w-[58px] px-3 py-1.5 rounded-2xl transition ${currentScreen === screen ? 'text-violet-200 font-bold bg-violet-500/20 border border-violet-300/25' : 'text-slate-400 hover:text-slate-200 border border-transparent'}`}
-    >
-      {icon}
-      <span className="text-[11px]">{label}</span>
-    </button>
-  );
-
-
+  const navBtn = (screen: Screen, label: string, iconSrc: string) => {
+    const on = currentScreen === screen;
+    return (
+      <button
+        onClick={() => setCurrentScreen(screen)}
+        aria-label={label}
+        aria-current={on ? 'page' : undefined}
+        className={`flex flex-col items-center gap-0.5 min-w-[58px] px-2 py-1 rounded-2xl transition ${on ? 'bg-violet-500/25 border border-violet-300/30' : 'border border-transparent opacity-80 hover:opacity-100'}`}
+      >
+        <img src={iconSrc} alt="" width={34} height={36} className={`w-[34px] h-[36px] object-contain transition ${on ? 'scale-110 drop-shadow-[0_0_8px_rgba(167,139,250,0.9)]' : ''}`} />
+        <span className={`text-[11px] ${on ? 'text-violet-100 font-bold' : 'text-slate-400'}`}>{label}</span>
+      </button>
+    );
+  };
 
   // Global leaderboard: real players, straight from the server
   const [board, setBoard] = useState<{ id: string; username: string; wins: number; losses: number; av: number }[] | null>(null);
@@ -1093,10 +1115,25 @@ export default function App() {
 
       <OnlineOverlays client={online} onOpenHub={() => setCurrentScreen('ONLINE')} />
 
+      <AnimatePresence>
+        {settingsOpen && (
+          <SettingsSheet
+            settings={settings}
+            onChange={applySettings}
+            onClose={() => setSettingsOpen(false)}
+            signedInAs={account ? account.username : null}
+            onSignIn={() => setCurrentScreen('ONLINE')}
+            onSignOut={() => online.logout()}
+            onProfile={() => setCurrentScreen('PROFILE')}
+            onHowToPlay={() => setCurrentScreen('DOCS')}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Top Header Navigation Bar */}
       <header className="sticky top-0 z-50 bg-[#0a0830]/85 backdrop-blur-xl border-b border-indigo-400/15 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3 cursor-pointer shrink-0" onClick={() => setCurrentScreen('DASHBOARD')}>
-          <img src="/icon-192.png" alt="Ludo Master Pro" width={42} height={42} className="w-[42px] h-[42px] rounded-xl border border-violet-300/30 shadow-lg shadow-violet-600/30" />
+          <img src="/ui/logo.webp" alt="Ludo Master Pro" width={44} height={44} className="w-11 h-11 object-contain drop-shadow-[0_4px_10px_rgba(124,58,237,0.5)]" />
           <div className="hidden sm:block">
             <h1 className="font-black tracking-tight text-base sm:text-lg leading-none whitespace-nowrap bg-gradient-to-r from-white via-slate-200 to-blue-400 bg-clip-text text-transparent">
               LUDO MASTER <span className="text-blue-500 text-xs px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20">PRO</span>
@@ -1111,29 +1148,17 @@ export default function App() {
             aria-label="Open the coin shop"
             className="flex items-center gap-1.5 bg-indigo-950/70 pl-2.5 pr-1 py-1 rounded-full border border-indigo-300/25 hover:border-amber-400/60 transition"
           >
-            <CoinsIcon />
-            <span className="text-xs font-bold text-amber-400">
+            <img src="/ui/coin.webp" alt="" width={24} height={24} className="w-6 h-6 object-contain" />
+            <span className="text-xs font-bold text-amber-300">
               <span className="sm:hidden">{compactNumber(coinBalance)}</span>
               <span className="hidden sm:inline">{coinBalance.toLocaleString()}</span>
             </span>
             <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center"><Plus size={13} strokeWidth={3} /></span>
           </button>
           <div className="flex items-center gap-1.5 bg-indigo-950/70 px-2.5 py-1.5 rounded-full border border-indigo-300/25">
-            <GemIcon />
-            <span className="text-xs font-bold text-cyan-400">{userProfile.gems}</span>
+            <img src="/ui/gem.webp" alt="" width={22} height={22} className="w-[22px] h-[22px] object-contain" />
+            <span className="text-xs font-bold text-cyan-300">{userProfile.gems}</span>
           </div>
-
-          <button
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              soundFX.muted = !next;
-            }}
-            aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-            className="p-2 rounded-full bg-indigo-950/70 border border-indigo-300/25 hover:bg-indigo-900 text-slate-200 transition"
-          >
-            {soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
-          </button>
 
           <button
             onClick={() => setCurrentScreen('PROFILE')}
@@ -1141,6 +1166,9 @@ export default function App() {
           >
             <Avatar id={account?.id} name={displayName} av={account?.av ?? 0} size={28} className="!rounded-lg" />
             <span className="text-xs font-bold pr-1 hidden md:inline max-w-[120px] truncate">{displayName}</span>
+          </button>
+          <button onClick={() => setSettingsOpen(true)} aria-label="Open settings" className="shrink-0 hover:brightness-125 active:scale-95 transition">
+            <img src="/ui/nav-settings.webp" alt="" width={40} height={40} className="w-10 h-10 object-contain" />
           </button>
         </div>
       </header>
@@ -1844,31 +1872,21 @@ export default function App() {
       {/* Bottom Floating Navigation Toolbar */}
       <footer className={`sticky bottom-0 z-40 bg-[#0a0830]/92 backdrop-blur-xl border-t border-indigo-400/20 rounded-t-3xl px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${currentScreen === 'GAME' ? 'hidden md:block' : ''}`}>
         <div className="max-w-md mx-auto flex items-center justify-around">
-          {navBtn('DASHBOARD', 'Home', <LayoutGrid size={18} />)}
-          {navBtn('ONLINE', 'Online', <Globe size={18} />)}
-          {navBtn('SHOP', 'Shop', <ShoppingBag size={18} />)}
-          {navBtn('LEADERBOARD', 'Ranks', <Trophy size={18} />)}
-          {navBtn('DOCS', 'Docs', <FileText size={18} />)}
+          {navBtn('DASHBOARD', 'Home', '/ui/nav-home.webp')}
+          {navBtn('ONLINE', 'Online', '/ui/nav-online.webp')}
+          {navBtn('SHOP', 'Shop', '/ui/nav-shop.webp')}
+          {navBtn('LEADERBOARD', 'Ranks', '/ui/nav-ranks.webp')}
+          <button
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Settings"
+            className="flex flex-col items-center gap-0.5 min-w-[58px] px-2 py-1 rounded-2xl border border-transparent opacity-80 hover:opacity-100 transition"
+          >
+            <img src="/ui/nav-settings.webp" alt="" width={34} height={34} className="w-[34px] h-[34px] object-contain" />
+            <span className="text-[11px] text-slate-400">Settings</span>
+          </button>
         </div>
       </footer>
 
     </div>
-  );
-}
-
-// Helper SVG Currency Icons
-function CoinsIcon() {
-  return (
-    <svg className="w-4 h-4 text-amber-400" fill="currentColor" viewBox="0 0 20 20">
-      <path d="M10 2a8 8 0 100 16 8 8 0 000-16zM8 7a1 1 0 011-1h2a1 1 0 110 2H9v1h2a2 2 0 010 4H9v1a1 1 0 11-2 0v-1H6a1 1 0 110-2h2V9H6a1 1 0 010-2h2V7z" />
-    </svg>
-  );
-}
-
-function GemIcon() {
-  return (
-    <svg className="w-4 h-4 text-cyan-400" fill="currentColor" viewBox="0 0 20 20">
-      <path d="M10 2l6 4-6 12-6-12 6-4z" />
-    </svg>
   );
 }
