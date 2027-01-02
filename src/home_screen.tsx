@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Play, Users, Bot, Gift, Globe, RotateCw, ChevronRight, Flame } from 'lucide-react';
 
 interface HomeProps {
@@ -61,6 +61,31 @@ const ModeCard: React.FC<{
   </motion.div>
 );
 
+/** the crown board with a neon halo behind it */
+const HeroBoard: React.FC = () => {
+  const reduce = useReducedMotion();
+  return (
+    <div className="relative justify-self-end w-full max-w-[520px] aspect-[6/5]">
+      {/* soft purple-blue glow */}
+      <div aria-hidden="true" className="absolute inset-[-10%] rounded-full blur-2xl"
+        style={{ background: 'radial-gradient(closest-side, rgba(168,85,247,0.6), rgba(59,130,246,0.3) 55%, transparent 80%)' }} />
+      {/* neon rings on the floor */}
+      <div aria-hidden="true" className="absolute left-1/2 -translate-x-1/2 bottom-[4%] w-[100%] h-[40%] rounded-[50%] border-2 border-fuchsia-400/70 shadow-[0_0_22px_rgba(217,70,239,0.85),inset_0_0_20px_rgba(217,70,239,0.35)]" />
+      <div aria-hidden="true" className="absolute left-1/2 -translate-x-1/2 bottom-[9%] w-[86%] h-[30%] rounded-[50%] border-2 border-cyan-300/80 shadow-[0_0_20px_rgba(34,211,238,0.9),inset_0_0_18px_rgba(34,211,238,0.4)]" />
+      {/* sparkles */}
+      <span aria-hidden="true" className="absolute left-[6%] top-[22%] w-2 h-2 rounded-full bg-cyan-300 shadow-[0_0_10px_3px_rgba(34,211,238,0.9)] animate-pulse" />
+      <span aria-hidden="true" className="absolute right-[4%] top-[34%] w-1.5 h-1.5 rounded-full bg-fuchsia-300 shadow-[0_0_10px_3px_rgba(217,70,239,0.9)] animate-pulse" />
+      <span aria-hidden="true" className="absolute right-[18%] top-[6%] w-2 h-2 rounded-full bg-white shadow-[0_0_10px_3px_rgba(255,255,255,0.8)] animate-pulse" />
+      <motion.img
+        src="/ui/board-crown.webp" alt="" draggable={false}
+        animate={reduce ? undefined : { y: [0, -7, 0] }}
+        transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
+        className="relative w-full h-auto select-none pointer-events-none drop-shadow-[0_16px_24px_rgba(0,0,0,0.55)]"
+      />
+    </div>
+  );
+};
+
 export const HomeScreen: React.FC<HomeProps> = ({
   matchInProgress, onResume, onPlayOnline, onPassPlay, onComputer, onWheel, spinLabel, onlineLine, signedIn
 }) => (
@@ -79,20 +104,17 @@ export const HomeScreen: React.FC<HomeProps> = ({
 
     {/* hero */}
     <section className="relative space-y-4">
-      <div className="grid grid-cols-[1.1fr_0.9fr] items-center gap-2 sm:gap-6">
+      <div className="grid grid-cols-[0.85fr_1.15fr] sm:grid-cols-2 items-center gap-1 sm:gap-8 overflow-hidden">
         <div className="space-y-3 min-w-0">
           <span className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-950/70 px-3 py-1.5 text-xs font-bold text-slate-100">
             <span className="w-2 h-2 rounded-full bg-emerald-400" /> Season 4 is live <Flame size={14} className="text-orange-400" />
           </span>
-          <h2 className="text-[2rem] sm:text-5xl font-black italic leading-[1.02] tracking-tight">
+          <h2 className="text-[1.65rem] sm:text-5xl lg:text-6xl font-black italic leading-[1.04] tracking-tight">
             DOMINATE THE <br />
             <span className="bg-gradient-to-r from-green-300 via-emerald-400 to-green-500 bg-clip-text text-transparent">GLOBAL BOARD</span>
           </h2>
         </div>
-        <img
-          src="/ui/board-crown.webp" alt="" draggable={false}
-          className="w-full max-w-[380px] justify-self-end select-none pointer-events-none drop-shadow-[0_14px_22px_rgba(0,0,0,0.5)]"
-        />
+        <HeroBoard />
       </div>
       <p className="text-[13px] sm:text-sm text-slate-300 leading-snug max-w-xl">
         Play real Ludo rules with smooth token movement, smart AI bots, private room codes, and customizable rule configurations.
