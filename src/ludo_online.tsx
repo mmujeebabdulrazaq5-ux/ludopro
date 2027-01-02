@@ -788,6 +788,10 @@ export const OnlineHub: React.FC<{ client: OnlineClient; onOpenMatch: () => void
   const [joinCode, setJoinCode] = useState('');
   const now = useNow();
 
+  // whenever you end up in a room (you joined, or created one), show the room itself, not another tab
+  const roomCodeNow = client.room?.code ?? null;
+  useEffect(() => { if (roomCodeNow) setTab('rooms'); }, [roomCodeNow]);
+
   const { social, room, match, challengeOut } = client;
   if (client.conn !== 'authed' || !social) {
     return <AuthCard client={client} />;

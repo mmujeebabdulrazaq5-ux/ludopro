@@ -582,6 +582,13 @@ export default function App() {
   const displayName = account?.username ?? userProfile.username;
   // a friend opened an invite link (?room=ABC123): sign in if needed, then join that room
   const [friendPromptDone, setFriendPromptDone] = useState<string | null>(null); // match id whose "add friend?" box was closed
+  // joined a room from anywhere (invite pop-up, code, link): take the player to the room screen straight away
+  const joinedRoomCode = online.room?.code ?? null;
+  const lastRoomCode = useRef<string | null>(null);
+  useEffect(() => {
+    if (joinedRoomCode && !lastRoomCode.current) setCurrentScreen('ONLINE');
+    lastRoomCode.current = joinedRoomCode;
+  }, [joinedRoomCode]);
   const [pendingRoom, setPendingRoom] = useState<string | null>(() => {
     const c = new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase() ?? '';
     return /^[A-Z0-9]{6}$/.test(c) ? c : null;
